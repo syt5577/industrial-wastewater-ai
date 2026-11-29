@@ -1,5 +1,7 @@
 from fastapi import FastAPI
 from pydantic import BaseModel
+from urllib3.contrib.emscripten import request
+
 from main import initial_rag, get_rag_answer
 from contextlib import asynccontextmanager
 import pandas as pd
@@ -16,6 +18,10 @@ from src.contract_review import (
 from fastapi import UploadFile, File, HTTPException
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
+from typing import Literal
+from src.buesiness_router import  route_business
+
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -46,8 +52,14 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 
+class AgentRequest(BaseModel):
+    business_type: Literal["rag", "pricing"]
+    payload: dict
 class QuestionRequest(BaseModel):
     question: str
+
+
+
 @app.post("/ask")
 def ask(request: QuestionRequest):
     bm25, vectorstore, documnts,llm=app.state.rag_resources
@@ -56,6 +68,12 @@ def ask(request: QuestionRequest):
         'question':query,
         'answer':get_rag_answer(query,bm25,vectorstore,documnts,llm)
     }
+def rag_handler(playload:dict)->dict:
+    bm25, vectorstore, documnts, llm = app.state.rag_resources
+    question = playload['question']
+    answer = get_rag_answer(question,bm25,vectorstore,documnts,llm)
+    return {'answer':answer}
+
 @app.post("/price")
 def price(request: QuestionRequest):
     question = request.question
@@ -86,3 +104,15 @@ def contract_review(file: UploadFile = File(...)):
             for result in results
         ]
     }
+@app.post('/agent')
+def agent(request: AgentRequest):
+    payload = {'question': request.question}
+    handlers = {
+        "rag": rag_handler,
+        "pricing": pricing_handler
+    }
+    return route_business(
+        request.business_type,
+        request.payload,
+        handlers
+    )
