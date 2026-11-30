@@ -1,7 +1,5 @@
 from fastapi import FastAPI
 from pydantic import BaseModel
-from urllib3.contrib.emscripten import request
-
 from main import initial_rag, get_rag_answer
 from contextlib import asynccontextmanager
 import pandas as pd
@@ -20,7 +18,8 @@ from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 from typing import Literal
 from src.buesiness_router import  route_business
-
+from src.generate_tanker_contract import REQUIRE
+from src.contract_flow import check_contract_ready
 
 
 @asynccontextmanager
@@ -53,7 +52,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 class AgentRequest(BaseModel):
-    business_type: Literal["rag", "pricing"]
+    business_type: Literal["rag", "pricing",'contract']
     payload: dict
 class QuestionRequest(BaseModel):
     question: str
@@ -73,6 +72,20 @@ def rag_handler(playload:dict)->dict:
     question = playload['question']
     answer = get_rag_answer(question,bm25,vectorstore,documnts,llm)
     return {'answer':answer}
+def pricing_handler(playload:dict)->dict:
+    pricing_tool = app.state.pricing_tool
+    _,_,_, llm = app.state.rag_resources
+    question = playload['question']
+    answer = pricing_agent(question,llm,pricing_tool)
+    return {'answer':answer}
+def contract_handler(payload: dict) -> dict:
+    draft_data = payload['draft_data']
+    confirmed = payload['confirmed']
+    check_status = check_contract_ready(draft_data,confirmed,REQUIRE)
+    return check_status
+
+
+
 
 @app.post("/price")
 def price(request: QuestionRequest):
@@ -106,10 +119,10 @@ def contract_review(file: UploadFile = File(...)):
     }
 @app.post('/agent')
 def agent(request: AgentRequest):
-    payload = {'question': request.question}
     handlers = {
         "rag": rag_handler,
-        "pricing": pricing_handler
+        "pricing": pricing_handler,
+        "contract": contract_handler
     }
     return route_business(
         request.business_type,
