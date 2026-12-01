@@ -63,8 +63,7 @@ def replace_preserving_runs(paragraph, needle, replacement):
     return count
 
 
-def generate_contract(params_path: Path, output_path: Path) -> Path:
-    params = json.loads(params_path.read_text(encoding="utf-8"))
+def generate_contract(params: dict, output_path: Path) -> Path:
     doc = Document(TEMPLATE)
     # 必须确认的字段。未提供就阻止生成，绝不由模型猜测。
     missing = [key for key in REQUIRE if key not in params or params[key] in (None, "")]
@@ -88,7 +87,10 @@ def generate_contract(params_path: Path, output_path: Path) -> Path:
 
 if __name__ == "__main__":
     if len(sys.argv) not in (2, 3):
-        raise SystemExit("用法: python generate_tanker_contract.py 参数.json [输出.docx]")
+        raise SystemExit("用法: python generate_tanker_contract.py 参数:dict [输出.docx]")
     source = Path(sys.argv[1]).expanduser().resolve()
+    params = json.loads(
+        source.read_text(encoding="utf-8")
+    )
     dest = Path(sys.argv[2]).expanduser().resolve() if len(sys.argv) == 3 else BASE / "output" / "罐车合同_生成测试.docx"
-    print("合同草稿已生成：", generate_contract(source, dest))
+    print("合同草稿已生成：", generate_contract(params, dest))

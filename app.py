@@ -1,6 +1,6 @@
 import streamlit as st
 import requests
-
+import base64
 st.title('工业污水智能业务助手')
 mode = st.radio('请选择功能',['知识库问答','智能报价','合同审查'],horizontal=True)
 if mode == '合同审查':
@@ -22,7 +22,7 @@ if mode == '合同审查':
                             "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
                         )},
-                        timeout=180
+                        timeout=600
                     )
                 response.raise_for_status()
                 data = response.json()
@@ -34,6 +34,13 @@ if mode == '合同审查':
                     st.write("合同原文：", result["evidence"])
                     st.write("存在问题：", result["issue"])
                     st.write("修改建议：", result["suggestion"])
+                    report_data = base64.b64decode(data['report_base64'])
+                st.download_button(
+                        label = "下载Word审查报告",
+                        data = report_data,
+                        file_name="合同审查报告.docx",
+                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    )
             except requests.exceptions.RequestException as e:
                 st.error(f'合同审查失败：{e}')
 
@@ -61,7 +68,7 @@ else:
                     response = requests.post(
                     url=api_url,
                     json={'question': question},
-                    timeout=60)
+                    timeout=180)
                 response.raise_for_status()
                 data = response.json()
                 st.markdown(data['answer'])

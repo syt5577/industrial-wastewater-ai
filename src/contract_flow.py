@@ -1,7 +1,6 @@
 import json
 from pathlib import Path
 
-
 # src/contract_flow.py
 
 def prepare_contract_params(
@@ -12,7 +11,7 @@ def prepare_contract_params(
     # 把你昨天写的参数整理逻辑放在这里
     params = {
         key: draft_data[key]
-        for key in ('company_name','unit_price')
+        for key in required
         if key in draft_data
     }
 

@@ -7,20 +7,21 @@ from src.tools import create_pricing_tool
 from src.agent import pricing_agent
 from pathlib import Path
 import os
+from typing import Literal
 from src.contract_review import (
     ContractReviewResult,
     load_contract_docx,
     load_contract_rules,
-    review_contract
+    review_contract,
+    export_contract_report
 )
 from fastapi import UploadFile, File, HTTPException
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
-from typing import Literal
-from src.buesiness_router import  route_business
-from src.generate_tanker_contract import REQUIRE
+from src.generate_tanker_contract import generate_contract,REQUIRE
 from src.contract_flow import check_contract_ready
-
+from src.buesiness_router import route_business
+OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -83,8 +84,29 @@ def contract_handler(payload: dict) -> dict:
     confirmed = payload['confirmed']
     check_status = check_contract_ready(draft_data,confirmed,REQUIRE)
     return check_status
-
-
+def contract_handler(payload:dict):
+    action = payload.get('action','check')
+    draft_data = payload.get('draft_data',{})
+    confirmed = payload.get('confirmed',{})
+    check_status = check_contract_ready(draft_data,confirmed,REQUIRE)
+    if check_status['status'] == 'need_info':
+            return{'status':'need_info',
+                   'missing':check_status.get('missing',None)
+            }      
+    if action == 'check':
+            return{
+                'status':'confirmation_required',
+                'params':check_status['params']
+            }
+    elif action == 'generate':
+        output_path = OUTPUT_DIR/'生成文件.docx'
+        generate_contract(check_status['params'],output_path)
+        return {
+             'status':'generated',
+             'file_path':output_path
+        }
+    else:
+        raise ValueError(f'不支持的操作类型：{action}')
 
 
 @app.post("/price")
@@ -109,13 +131,23 @@ def contract_review(file: UploadFile = File(...)):
     rule_path = Path(__file__).parent / "data/rules/contract_rules.json"
     rules = load_contract_rules(rule_path)
     results = review_contract(contract_docx,rules,app.state.contract_llm)
+    with TemporaryDirectory() as tmp:
+        report_path = Path(tmp)/"contract_review_report.docx"
+        export_contract_report(
+            results,
+            report_path,
+            file.filename
+        )
+        report_base64 = base64.b64encode(report_path.read_bytes()).decode("utf-8")
     return {
         "contract_name": file.filename,
         "total": len(results),
         "results": [
             result.model_dump()
             for result in results
-        ]
+        ],
+        "report_base64":report_base64
+
     }
 @app.post('/agent')
 def agent(request: AgentRequest):
