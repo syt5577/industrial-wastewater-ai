@@ -1,4 +1,5 @@
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from main import initial_rag, get_rag_answer
 from contextlib import asynccontextmanager
@@ -21,6 +22,7 @@ from langchain_openai import ChatOpenAI
 from src.generate_tanker_contract import generate_contract,REQUIRE
 from src.contract_flow import check_contract_ready
 from src.buesiness_router import route_business
+from src.contract_extract import extract_contract_info,SYSTEM_PROMPT
 OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 
 @asynccontextmanager
@@ -33,9 +35,9 @@ async def lifespan(app: FastAPI):
         "TP_mg_L": 3.2
     }
     contract_llm = ChatOpenAI(
-        api_key=os.getenv("SILICONFLOW_API_KEY"),
-        base_url="https://api.siliconflow.cn/v1",
-        model="deepseek-ai/DeepSeek-V3.2"
+        api_key=os.getenv("HUOSHAN_API"),
+        base_url="https://ark.cn-beijing.volces.com/api/v3",
+        model="deepseek-v4-1-flash-261017"
     )
 
     app.state.contract_llm = contract_llm.with_structured_output(
@@ -85,7 +87,31 @@ def contract_handler(payload: dict) -> dict:
     check_status = check_contract_ready(draft_data,confirmed,REQUIRE)
     return check_status
 def contract_handler(payload:dict):
-    action = payload.get('action','check')
+    _, _, _, llm = app.state.rag_resources
+    action = payload.get('action')
+    if action not in ['extract','check','generate']:
+        raise HTTPException(
+            status_code=400,
+            detail='无效的action'
+        )
+    if action == 'extract':
+        user_input = payload.get('user_input')
+        response = extract_contract_info(user_input,llm)
+        if response is None:
+            raise HTTPException(
+                status_code=502,
+                detail='合同提取失败'
+            )
+        draft_data = response.model_dump(mode='json')
+        tax_mapping = {
+            True: '含税',
+            False: '不含税',
+            None: None
+        }
+        draft_data['tax_basis'] = tax_mapping.get(draft_data.get('tax_included'))
+        return {'status':'extracted',
+                   'draft_data' : draft_data}
+
     draft_data = payload.get('draft_data',{})
     confirmed = payload.get('confirmed',{})
     check_status = check_contract_ready(draft_data,confirmed,REQUIRE)
@@ -103,11 +129,18 @@ def contract_handler(payload:dict):
         generate_contract(check_status['params'],output_path)
         return {
              'status':'generated',
-             'file_path':output_path
+             'file_name':output_path.name
         }
-    else:
-        raise ValueError(f'不支持的操作类型：{action}')
-
+@app.post("/download/{file_name}")
+def download_contract(file_name:str):
+     file_path = (OUTPUT_DIR/file_name).resolve()
+     if not file_path.is_relative_to(OUTPUT_DIR.resolve()):
+         raise HTTPException(status_code=404,detail='非法路径')
+     if file_path.is_file():
+         return FileResponse(
+            file_path,
+            filename=file_name)
+     raise HTTPException(status_code=400,detail='文件不存在')
 
 @app.post("/price")
 def price(request: QuestionRequest):
