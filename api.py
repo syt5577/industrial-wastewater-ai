@@ -81,11 +81,6 @@ def pricing_handler(playload:dict)->dict:
     question = playload['question']
     answer = pricing_agent(question,llm,pricing_tool)
     return {'answer':answer}
-def contract_handler(payload: dict) -> dict:
-    draft_data = payload['draft_data']
-    confirmed = payload['confirmed']
-    check_status = check_contract_ready(draft_data,confirmed,REQUIRE)
-    return check_status
 def contract_handler(payload:dict):
     _, _, _, llm = app.state.rag_resources
     action = payload.get('action')
@@ -112,26 +107,32 @@ def contract_handler(payload:dict):
         return {'status':'extracted',
                    'draft_data' : draft_data}
 
-    draft_data = payload.get('draft_data',{})
-    confirmed = payload.get('confirmed',{})
-    check_status = check_contract_ready(draft_data,confirmed,REQUIRE)
-    if check_status['status'] == 'need_info':
-            return{'status':'need_info',
-                   'missing':check_status.get('missing',None)
-            }      
     if action == 'check':
+            draft_data = payload.get('draft_data',{})
+            confirmed = payload.get('confirmed',{})
+            check_status = check_contract_ready(draft_data,confirmed,REQUIRE)
+            if check_status['status'] == 'need_info':
+                return{'status':'need_info',
+                    'missing':check_status.get('missing',None)}
+
             return{
                 'status':'confirmation_required',
                 'params':check_status['params']
             }
     elif action == 'generate':
         output_path = OUTPUT_DIR/'生成文件.docx'
-        generate_contract(check_status['params'],output_path)
+        params = payload.get('params',{})
+        missing = [key for key in REQUIRE if  params.get(key) in (None,'')]
+        if missing:
+            return {'status':'need_info',
+                    'missing':missing}
+
+        generate_contract(params,output_path)
         return {
              'status':'generated',
              'file_name':output_path.name
         }
-@app.post("/download/{file_name}")
+@app.get("/download/{file_name}")
 def download_contract(file_name:str):
      file_path = (OUTPUT_DIR/file_name).resolve()
      if not file_path.is_relative_to(OUTPUT_DIR.resolve()):
