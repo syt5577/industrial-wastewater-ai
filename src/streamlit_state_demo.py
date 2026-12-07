@@ -76,8 +76,6 @@ def reset_contract():
 
 
 def call_api(request_data):
-    """调用统一 /agent 接口，并返回后端 JSON 数据。"""
-
     try:
         response = requests.post(
             url=API_URL,
