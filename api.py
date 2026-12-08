@@ -16,6 +16,8 @@ from src.contract_review import (
     review_contract,
     export_contract_report
 )
+from tempfile import TemporaryDirectory
+import base64
 from fastapi import UploadFile, File, HTTPException
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
@@ -24,7 +26,7 @@ from src.contract_flow import check_contract_ready
 from src.buesiness_router import route_business
 from src.contract_extract import extract_contract_info,SYSTEM_PROMPT
 OUTPUT_DIR = Path(__file__).resolve().parent / "output"
-
+PRICE_HISTORY_PATH = (Path(__file__).parent/'data'/'consturct'/'price_history.xlsx')
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     load_dotenv()
@@ -44,7 +46,10 @@ async def lifespan(app: FastAPI):
         ContractReviewResult
     )
 
-    history_df = pd.DataFrame()
+    history_df = pd.read_excel(PRICE_HISTORY_PATH,sheet_name='price_history')
+    print("历史报价数据加载成功")
+    print("数据量：", len(history_df))
+    print("字段数量：", len(history_df.columns))
 
     app.state.pricing_tool = create_pricing_tool(
         history_df, limits, 10.0
@@ -191,7 +196,7 @@ def price(request: QuestionRequest):
         "answer": answer
     }
 
-@app.post("/contract-review")
+""" @app.post("/contract-review")
 def contract_review(file: UploadFile = File(...)):
     if not file.filename or not file.filename.lower().endswith(".docx"):
         raise HTTPException(
@@ -219,7 +224,7 @@ def contract_review(file: UploadFile = File(...)):
         ],
         "report_base64":report_base64
 
-    }
+    } """
 @app.post('/agent')
 def agent(request: AgentRequest):
     handlers = {
