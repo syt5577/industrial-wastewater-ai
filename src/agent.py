@@ -38,6 +38,8 @@ def pricing_agent(question: str, llm, pricing_tool) -> str:
     tool_id = tool_call['id']
     tool_args = tool_call['args']
     result = pricing_tool.invoke(tool_args)
+    if result.get('status') == 'invalid_input':
+        return result.get('message')
     tool_message = ToolMessage(content=json.dumps(result, ensure_ascii=False),
                                tool_call_id=tool_id)
     messages.append(tool_message)

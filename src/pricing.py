@@ -1,4 +1,9 @@
-import pandas as pd 
+import pandas as pd
+
+class PricingInputError(ValueError):
+    pass
+
+
 def analyze_wastewater_price(
     water_quality: dict,
     history_df: pd.DataFrame,
@@ -6,10 +11,12 @@ def analyze_wastewater_price(
     base_cost: float
 ) -> dict:
     if not water_quality:
-        raise ValueError("缺水质数据，无法进行报价")
+        raise PricingInputError("缺水质数据，无法进行报价")
     if any(value < 0 for value in water_quality.values()):
-        raise ValueError("水质数据中存在负值，无法进行报价" )
+        raise PricingInputError("水质数据中存在负值，无法进行报价" )
     pricing_indicator = [indicator for indicator in water_quality if indicator in limits]
+    if not pricing_indicator:
+        raise PricingInputError('缺少有效计价指标，无法进行报价')
     unpriced_indicators = [indicator for indicator in water_quality if indicator not in limits] 
     ratios = {}
     for indicator in pricing_indicator:
@@ -17,19 +24,23 @@ def analyze_wastewater_price(
     if ratios:
         max_indicator = max(ratios,key=ratios.get)
         max_ratio = ratios[max_indicator]
-        rule_price =round(base_cost * max(max_ratio,1.2),2)
+        pricing_multiplier = max(max_ratio,1.2)
+        minimum_multiplier_applied = max_ratio < 1.2
+        rule_price =round(base_cost * pricing_multiplier,2)
     else:
         max_indicator = None
         max_ratio = None
         rule_price = None
+        pricing_multiplier = None
+        minimum_multiplier_applied = None
     features = [feature for feature in water_quality if feature in history_df.columns and feature in limits]
     if features:
         diff_df = pd.DataFrame(index=history_df.index)
         for column in features:
             diff_column = column.replace('_mg_L','_diff')
-            diff_df[diff_column] = (history_df[column] - water_quality[column]).abs()/max(water_quality[column],1e-6)
-        diff_df['distance'] = diff_df.mean(axis=1)
+            diff_df[diff_column] = (history_df[column] - water_quality[column]).abs()/limits[column]
         matched_count = diff_df.notna().sum(axis=1)
+        diff_df['distance'] = diff_df.mean(axis=1)
         diff_df['matched_count'] = matched_count
         diff_df['coverage'] = matched_count / len(pricing_indicator)
         top3 = (diff_df.
@@ -52,10 +63,14 @@ def analyze_wastewater_price(
     else:
         historical_cases = []
     return {
+    'base_cost': base_cost,
     'input_water_quality': water_quality,
     'ratios': ratios,
     'max_indicator': max_indicator,
     'max_ratio': max_ratio,
+    'pricing_multiplier': pricing_multiplier,
+    'minimum_multiplier': 1.2,
+    'minimum_multiplier_applied': minimum_multiplier_applied,
     'rule_price': rule_price,
     'historical_cases': historical_cases,
     'unpriced_indicators': unpriced_indicators
