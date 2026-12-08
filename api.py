@@ -26,7 +26,7 @@ from src.contract_flow import check_contract_ready
 from src.buesiness_router import route_business
 from src.contract_extract import extract_contract_info,SYSTEM_PROMPT
 OUTPUT_DIR = Path(__file__).resolve().parent / "output"
-PRICE_HISTORY_PATH = (Path(__file__).parent/'data'/'consturct'/'price_history.xlsx')
+PRICE_HISTORY_PATH = (Path(__file__).parent/'data'/'construct'/'price_history.xlsx')
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     load_dotenv()
