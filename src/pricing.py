@@ -28,8 +28,14 @@ def analyze_wastewater_price(
         for column in features:
             diff_column = column.replace('_mg_L','_diff')
             diff_df[diff_column] = (history_df[column] - water_quality[column]).abs()/max(water_quality[column],1e-6)
-        diff_df['distance'] = diff_df.mean(axis=1) 
-        top3 = (diff_df.sort_values('distance').head(3))
+        diff_df['distance'] = diff_df.mean(axis=1)
+        matched_count = diff_df.notna().sum(axis=1)
+        diff_df['matched_count'] = matched_count
+        diff_df['coverage'] = matched_count / len(pricing_indicator)
+        top3 = (diff_df.
+                dropna(subset=['distance']).
+                sort_values('distance').
+                head(3))
         price_columns = [
         'case_id',
         'customer_name',
@@ -39,6 +45,8 @@ def analyze_wastewater_price(
             ]
         historical_cases = history_df.loc[top3.index, price_columns].copy()
         historical_cases['distance'] = top3['distance']
+        historical_cases['matched_count'] = top3['matched_count']
+        historical_cases['coverage'] = top3['coverage']
         historical_cases = historical_cases.astype(object).where(pd.notna(historical_cases), None)
         historical_cases = historical_cases.to_dict(orient = 'records')
     else:

@@ -33,8 +33,17 @@ async def lifespan(app: FastAPI):
     app.state.rag_resources = initial_rag()
     limits = {
         "COD_mg_L": 600,
+        "CODS_mg_L": 300,
+        "SS_mg_L": 200,
         "NH4_N_mg_L": 30,
-        "TP_mg_L": 3.2
+        "TN_mg_L": 70,
+        "TP_mg_L": 3.2,
+        "TDS_mg_L": 1600,
+        "BOD5_mg_L": 250,
+        "TOC_mg_L": 150,
+        "OIL_mg_L": 30,
+        "Phenol_mg_L": 1.0,
+        "Fecal_coliform_MPN_L": 10000
     }
     contract_llm = ChatOpenAI(
         api_key=os.getenv("HUOSHAN_API"),
