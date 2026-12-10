@@ -289,6 +289,14 @@ def render_contract() -> None:
                 st.warning("合同参数尚不完整，请补充以下信息：")
                 for field_name in data.get("missing", []):
                     st.write(f"- {CONTRACT_FIELDS.get(field_name, field_name)}")
+
+            elif data.get("status") == "invalid_input":
+                st.error("合同参数存在错误，请修改后重新生成：")
+
+                for field_name, message in data.get("errors", {}).items():
+                    st.write(
+                        f"- {CONTRACT_FIELDS.get(field_name, field_name)}：{message}"
+                    )
             elif status == "confirmation_required":
                 st.session_state["contract_params"] = data["params"]
                 st.session_state["contract_stage"] = "confirming"

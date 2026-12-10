@@ -1,9 +1,9 @@
 import json
 from pathlib import Path
 import math 
-import date
+from datetime import date
 
-# src/contract_flow.py
+
 
 def prepare_contract_params(
     draft_data: dict,
