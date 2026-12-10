@@ -154,26 +154,29 @@ def contract_handler(payload: dict):
                 'missing': check_status.get('missing', [])
             }
 
-        return {
-            'status': 'confirmation_required',
-            'params': check_status['params']
-        }
+        elif check_status['status'] == 'invalid_input':
+            return {
+                'status': 'invalid_input',
+                'errors': check_status.get('errors', {})
+            }
+
+        elif check_status['status'] == 'ready':
+            return {
+                'status': 'confirmation_required',
+                'params': check_status['params']
+            }
 
     # 第三阶段：生成合同
     elif action == 'generate':
 
         params = payload.get('params', {})
 
-        missing = [
-            key for key in REQUIRE
-            if params.get(key) in (None, '')
-        ]
+        check_status = check_contract_ready({}, params, REQUIRE)
 
-        if missing:
-            return {
-                'status': 'need_info',
-                'missing': missing
-            }
+        if check_status['status'] != 'ready':
+            return check_status
+
+        params = check_status['params']
 
         output_path = OUTPUT_DIR / '生成文件.docx'
 
