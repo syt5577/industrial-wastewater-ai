@@ -1,0 +1,303 @@
+"""Word body blocks and table grid coordinates in source order."""
+
+from pathlib import Path
+import re
+from xml.etree import ElementTree
+from zipfile import BadZipFile
+
+from ..models import Issue, ParsedBlock, ParsedDocument
+from .text import TABLE_CAPTION, TABLE_NOTE
+
+
+WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+MATH_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+HEADING_STYLE = re.compile(r"(?:heading\s*|标题\s*)([1-9])$", re.I)
+
+
+def _word(name: str) -> str:
+    return WORD_NS + name
+
+
+def _format_paragraph(paragraph, configured_levels: dict) -> tuple[int | None, dict | None]:
+    properties = paragraph._p.pPr
+    style = paragraph.style
+    candidates = [properties]
+    level = None
+    visited = set()
+    while style is not None and style.style_id not in visited:
+        visited.add(style.style_id)
+        candidates.append(style.element.find(_word("pPr")))
+        if style.name in configured_levels:
+            level = configured_levels[style.name]
+            break
+        if level is None:
+            heading = HEADING_STYLE.fullmatch(style.name or "")
+            if heading:
+                level = int(heading[1])
+        style = style.base_style
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        outline = candidate.find(_word("outlineLvl"))
+        if outline is not None:
+            outline_level = int(outline.get(_word("val"), "9"))
+            level = outline_level + 1 if outline_level < 9 else None
+            break
+    numbering = {}
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        number = candidate.find(_word("numPr"))
+        if number is None:
+            continue
+        for field, tag in (("id", "numId"), ("level", "ilvl")):
+            value = number.find(_word(tag))
+            if value is not None and field not in numbering:
+                numbering[field] = int(value.get(_word("val"), "0"))
+    if numbering.get("id", 0) == 0:
+        return level, None
+    return level, numbering
+
+
+def _load_notes(document) -> dict[tuple[str, str], str]:
+    notes = {}
+    for name in ("footnote", "endnote"):
+        relationship = f"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{name}s"
+        try:
+            part = document.part.part_related_by(relationship)
+        except KeyError:
+            continue
+        root = ElementTree.fromstring(part.blob)
+        for note in root.findall(_word(name)):
+            note_id = note.get(_word("id"))
+            # OOXML pretty-printing can add indentation text outside w:t.
+            content = []
+            for paragraph in note.findall(".//" + _word("p")):
+                content.append("".join(text.text or "" for text in paragraph.iter(_word("t"))))
+            if content and note_id is not None:
+                notes[(name, note_id)] = "\n".join(content).strip()
+    return notes
+
+
+def _read_notes(element, source, notes_by_id, issues) -> list[dict]:
+    notes = []
+    for name in ("footnote", "endnote"):
+        for ref in element.iter(_word(name + "Reference")):
+            note_id = ref.get(_word("id"))
+            location = {**source, "note_kind": name, "note_id": note_id}
+            text = notes_by_id.get((name, note_id))
+            if not text:
+                issues.append(Issue("docx_note_unreadable", "Referenced Word note could not be read.",
+                                    location=location))
+            else:
+                notes.append({"text": text, "source": location})
+    return notes
+
+
+def _unsupported_content(element, source: dict, issues: list[Issue]) -> None:
+    unsupported = {
+        "txbxContent": "text box",
+        "ins": "unresolved tracked insertion",
+        "del": "unresolved tracked deletion",
+        "moveFrom": "unresolved tracked move",
+        "moveTo": "unresolved tracked move",
+        "object": "embedded object",
+    }
+    for tag, description in unsupported.items():
+        if next(element.iter(_word(tag)), None) is not None:
+            issues.append(Issue("docx_unsupported_content", f"Word block contains {description}.",
+                                location=source))
+    if next(element.iter(MATH_NS + "oMath"), None) is not None:
+        issues.append(Issue("docx_unsupported_content", "Word block contains an equation.", location=source))
+
+
+def _table_options(options: dict) -> dict[int, dict]:
+    configured = options.get("tables", {})
+    if isinstance(configured, dict):
+        entries = [(int(key), item) for key, item in configured.items()]
+    elif isinstance(configured, list):
+        entries = [(item.get("table"), item) for item in configured]
+    else:
+        raise ValueError("Word table configuration must be a mapping or list")
+    result = {}
+    for index, item in entries:
+        if type(index) is not int or index < 1 or not isinstance(item, dict) or index in result:
+            raise ValueError("Each Word table must have one configuration with its 1-based index")
+        result[index] = item
+    return result
+
+
+def _read_table(
+    table, table_number: int, block_number: int, headings: tuple[str, ...],
+    config: dict, notes_by_id: dict, issues: list[Issue],
+) -> ParsedBlock:
+    row_count = len(table.rows)
+    source = {"kind": "docx", "table": table_number, "block": block_number,
+              "row_start": 1, "row_end": row_count}
+    _unsupported_content(table._tbl, source, issues)
+    if config.get("header_rows") is None:
+        header_count = 0
+        for row in table.rows:
+            properties = row._tr.trPr
+            marker = properties.find(_word("tblHeader")) if properties is not None else None
+            if marker is None or marker.get(_word("val"), "true") in {"0", "false", "off"}:
+                break
+            header_count += 1
+        if not header_count:
+            issues.append(Issue("docx_table_header_unmarked",
+                                "Word table has no marked header rows. Configure header_rows if applicable.",
+                                "warning", source))
+    else:
+        header_count = config["header_rows"]
+    if type(header_count) is not int or not 0 <= header_count < row_count:
+        issues.append(Issue("docx_table_header_invalid", "Table header count leaves no valid data rows.",
+                            location=source))
+        header_count = 0
+
+    rows = []
+    seen_cells = {}
+    no_split = set()
+    notes = config.get("notes", [])
+    if not isinstance(notes, list):
+        raise ValueError("Word table notes must be a list")
+    notes = list(notes)
+    for row_number, row in enumerate(table.rows, 1):
+        cells = []
+        for column, cell in enumerate(row.cells, row.grid_cols_before + 1):
+            location = {"kind": "docx", "table": table_number, "block": block_number,
+                        "row": row_number, "col": column}
+            original = seen_cells.get(cell._tc)
+            entry = {"text": cell.text, "source": location}
+            if original:
+                entry["merged_from"] = original
+                if original["row"] < row_number and row_number > header_count:
+                    if original["row"] <= header_count:
+                        issues.append(Issue("docx_table_merge_across_header",
+                                            "Merged table cell crosses the header/data boundary.", location=location))
+                    else:
+                        no_split.add(row_number - header_count - 1)
+            else:
+                seen_cells[cell._tc] = location
+                if cell.tables:
+                    issues.append(Issue("docx_nested_table", "Nested Word table requires explicit review.",
+                                        location=location))
+                if next(cell._tc.iter(_word("drawing")), None) is not None:
+                    issues.append(Issue("docx_drawing", "Word drawing content requires review.", location=location))
+                notes.extend(_read_notes(cell._tc, location, notes_by_id, issues))
+            cells.append(entry)
+        rows.append(cells)
+    if not any(cell["text"].strip() for row in rows for cell in row):
+        issues.append(Issue("docx_empty_table", "Word table has no extractable cell text.", location=source))
+
+    table_data = {
+        "title": config.get("title") or (headings[-1] if headings else None),
+        "header_rows": rows[:header_count],
+        "rows": rows[header_count:],
+        "notes": notes,
+        "source": source,
+        "no_split_before_rows": sorted(no_split),
+    }
+    text = "\n".join(" | ".join(cell["text"] for cell in row) for row in rows)
+    return ParsedBlock("table", text, headings, (source,), table_data, True)
+
+
+def _is_caption(paragraph, text: str) -> bool:
+    style = paragraph.style.name if paragraph.style is not None else ""
+    return style.casefold() in {"caption", "题注"} or bool(TABLE_CAPTION.match(text))
+
+
+def parse_docx(path: Path, options: dict) -> ParsedDocument:
+    from docx import Document
+    from docx.opc.exceptions import PackageNotFoundError
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+    from lxml.etree import XMLSyntaxError
+
+    try:
+        with path.open("rb") as source:
+            document = Document(source)
+        notes_by_id = _load_notes(document)
+        return _parse_body(document, options, notes_by_id, Paragraph, Table)
+    except (OSError, KeyError, TypeError, ValueError, BadZipFile, PackageNotFoundError,
+            ElementTree.ParseError, XMLSyntaxError) as exc:
+        return ParsedDocument([], [Issue("docx_read_failed", f"Reading Word failed ({type(exc).__name__}).")])
+
+
+def _parse_body(document, options, notes_by_id, paragraph_type, table_type) -> ParsedDocument:
+    blocks = []
+    issues = []
+    heading_levels = {}
+    paragraph_number = 0
+    table_number = 0
+    last_caption = None
+    table_options = _table_options(options)
+    heading_styles = options.get("heading_styles", {})
+    if not isinstance(heading_styles, dict) or any(
+        type(level) is not int or not 1 <= level <= 9 for level in heading_styles.values()
+    ):
+        raise ValueError("Word heading_styles must map style names to levels between 1 and 9")
+
+    for block_number, element in enumerate(document.element.body, 1):
+        headings = tuple(heading_levels.values())
+        if element.tag == _word("tbl"):
+            table_number += 1
+            config = table_options.get(table_number, {})
+            table = table_type(element, document)
+            block = _read_table(table, table_number, block_number, headings, config, notes_by_id, issues)
+            if last_caption is not None:
+                title, location = last_caption
+                if not config.get("title"):
+                    block.table["title"] = title
+                    block.table["title_source"] = location
+                block = ParsedBlock("table", block.text, headings, (location,) + block.source_spans, block.table, True)
+            blocks.append(block)
+            last_caption = None
+            continue
+        if element.tag != _word("p"):
+            if element.tag != _word("sectPr"):
+                issues.append(Issue("docx_body_element", "Word body contains an unsupported block.",
+                                    location={"kind": "docx", "block": block_number}))
+            continue
+
+        paragraph_number += 1
+        paragraph = paragraph_type(element, document)
+        source = {"kind": "docx", "paragraph": paragraph_number, "block": block_number}
+        _unsupported_content(element, source, issues)
+        if not paragraph.text.strip():
+            if next(element.iter(_word("drawing")), None) is not None:
+                issues.append(Issue("docx_image_without_text", "Word drawing has no extractable body text.",
+                                    location=source))
+            continue
+        if next(element.iter(_word("drawing")), None) is not None:
+            issues.append(Issue("docx_drawing", "Word drawing content requires review.", location=source))
+
+        level, numbering = _format_paragraph(paragraph, heading_styles)
+        notes = _read_notes(element, source, notes_by_id, issues)
+        text = paragraph.text.strip()
+        data_text = "\n".join([text] + [note["text"] for note in notes])
+        spans = (source,) + tuple(note["source"] for note in notes)
+        if level is not None:
+            heading_levels = {key: value for key, value in heading_levels.items() if key < level}
+            heading_levels[level] = text
+            blocks.append(ParsedBlock("heading", data_text, tuple(heading_levels.values()), spans))
+        elif blocks and blocks[-1].kind == "table" and TABLE_NOTE.match(text):
+            table = blocks.pop()
+            table.table["notes"].extend([{"text": text, "source": source}, *notes])
+            blocks.append(ParsedBlock("table", table.text + "\n" + data_text, table.heading_path,
+                                      table.source_spans + spans, table.table, True))
+        elif numbering:
+            source["numbering"] = numbering
+            if blocks and blocks[-1].kind == "list" and blocks[-1].heading_path == headings:
+                previous = blocks.pop()
+                blocks.append(ParsedBlock("list", previous.text + "\n" + data_text, headings,
+                                          previous.source_spans + spans, protected=True))
+            else:
+                blocks.append(ParsedBlock("list", data_text, headings, spans, protected=True))
+        else:
+            blocks.append(ParsedBlock("paragraph", data_text, headings, spans, protected=bool(notes)))
+        last_caption = (text, source) if _is_caption(paragraph, text) else None
+
+    for table in table_options:
+        if table > table_number:
+            issues.append(Issue("docx_table_missing", "Configured Word table was not found."))
+    return ParsedDocument(blocks, issues)

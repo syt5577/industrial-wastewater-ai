@@ -1,46 +1,76 @@
-from langchain_community.vectorstores import FAISS
-from src.loader import load_documents
-from src.retrieval import build_bm25,bm25_search,build_faiss,faiss_search
-from src.fusion import rrf_fusion
 import os
-from dotenv import load_dotenv
-from langchain_openai import OpenAIEmbeddings
-from src.rag import rag_answer
-from langchain_openai import ChatOpenAI
 from pathlib import Path
-from src.indexing import collect_file_metadata,generate_metadata_hash,save_manifest,load_manifest,is_index_valid
 
-load_dotenv()
+from dotenv import load_dotenv
+from langchain_community.vectorstores import FAISS
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
-api_key = os.getenv("SILICONFLOW_API_KEY")
-def initial_rag():
-    path = Path(__file__).resolve().parent/'data'/'processed'
-    documents = load_documents(path)
-    bm25 = build_bm25(documents)
-    embedding = OpenAIEmbeddings(api_key=api_key,
-                                 model="BAAI/bge-m3",
-                                 base_url="https://api.siliconflow.cn/v1",
-                                 check_embedding_ctx_length=False
-                                 )
-    index_path = Path(__file__).resolve().parent/'data'/'faiss_index'
-    file_matadata = collect_file_metadata(path)
-    current_hash = generate_metadata_hash(file_matadata)
+from src.indexing import (
+    collect_file_metadata,
+    generate_metadata_hash,
+    is_index_valid,
+    load_or_build_snapshot_index,
+    save_manifest,
+)
+from src.loader import assert_external_api_allowed, load_documents, load_ingestion_snapshot
+from src.rag import rag_answer
+from src.retrieval import build_bm25, build_faiss
+
+
+DATA_DIR = Path(__file__).resolve().parent / "data"
+SILICONFLOW_BASE_URL = "https://api.siliconflow.cn/v1"
+EMBEDDING_OPTIONS = {
+    "model": "BAAI/bge-m3",
+    "base_url": SILICONFLOW_BASE_URL,
+    "check_embedding_ctx_length": False,
+}
+
+
+def _load_legacy_index(documents, embeddings):
+    index_path = DATA_DIR / "faiss_index"
+    current_hash = generate_metadata_hash(collect_file_metadata(DATA_DIR / "processed"))
     if is_index_valid(index_path, current_hash):
         print("索引及hash有效，加载FAISS向量存储。")
-        vectorstore = FAISS.load_local(str(index_path), embedding,allow_dangerous_deserialization=True)
+        return FAISS.load_local(str(index_path), embeddings, allow_dangerous_deserialization=True)
+    print("索引或hash无效，重新构建FAISS向量存储。")
+    vectorstore = build_faiss(documents, embeddings)
+    vectorstore.save_local(str(index_path))
+    save_manifest(index_path, current_hash)
+    return vectorstore
+
+
+def load_retrieval_resources(*, cache_legacy_index=True):
+    load_dotenv()
+    ingest_root = os.getenv("RAG_INGEST_ROOT")
+    if ingest_root:
+        assert_external_api_allowed()
+        documents = load_ingestion_snapshot(Path(ingest_root))
+        embeddings = OpenAIEmbeddings(api_key=os.getenv("SILICONFLOW_API_KEY"), **EMBEDDING_OPTIONS)
+        cache_root = Path(os.getenv("RAG_INDEX_ROOT") or documents.root / "indexes")
+        vectorstore = load_or_build_snapshot_index(documents, embeddings, EMBEDDING_OPTIONS, cache_root)
+        documents.assert_current()
     else:
-        print("索引或hash无效，重新构建FAISS向量存储。")
-        vectorstore = build_faiss(documents, embedding)
-        vectorstore.save_local(str(index_path))
-        save_manifest(index_path, current_hash)
-    
+        documents = load_documents(DATA_DIR / "processed")
+        embeddings = OpenAIEmbeddings(api_key=os.getenv("SILICONFLOW_API_KEY"), **EMBEDDING_OPTIONS)
+        if cache_legacy_index:
+            vectorstore = _load_legacy_index(documents, embeddings)
+        else:
+            vectorstore = build_faiss(documents, embeddings)
+
+    return build_bm25(documents), vectorstore, documents
+
+
+def initial_rag():
+    bm25, vectorstore, documents = load_retrieval_resources()
     llm = ChatOpenAI(
         model="deepseek-ai/DeepSeek-V4.1-Flash",
-        base_url="https://api.siliconflow.cn/v1",
-        api_key=api_key,
-        temperature=0)
-    print(f'FAISS对象类型：{type(vectorstore)}')
-    return bm25, vectorstore, documents,llm
+        base_url=SILICONFLOW_BASE_URL,
+        api_key=os.getenv("SILICONFLOW_API_KEY"),
+        temperature=0,
+    )
+    return bm25, vectorstore, documents, llm
+
+
 def get_rag_answer(query,bm25,vectore,documnts,llm):
     response = rag_answer(llm,query,vectore,bm25,documnts)
     return response

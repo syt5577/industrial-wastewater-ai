@@ -1,5 +1,5 @@
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from main import initial_rag, get_rag_answer
 from contextlib import asynccontextmanager
@@ -25,6 +25,7 @@ from src.generate_tanker_contract import generate_contract,REQUIRE
 from src.contract_flow import check_contract_ready
 from src.buesiness_router import route_business
 from src.contract_extract import extract_contract_info,SYSTEM_PROMPT
+from src.loader import IngestionUnavailableError
 OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 PRICE_HISTORY_PATH = (Path(__file__).parent/'data'/'construct'/'price_history.xlsx')
 @asynccontextmanager
@@ -67,6 +68,12 @@ async def lifespan(app: FastAPI):
     yield
 
 app = FastAPI(lifespan=lifespan)
+
+
+@app.exception_handler(IngestionUnavailableError)
+async def ingestion_unavailable(_request: Request, exc: IngestionUnavailableError):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
 
 class AgentRequest(BaseModel):
     business_type: Literal["rag", "pricing",'contract']
