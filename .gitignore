@@ -5,6 +5,8 @@
 
 # Raw local files
 data/raw/
+data/ingestion/
+config/ingestion.local.toml
 
 # Python
 __pycache__/

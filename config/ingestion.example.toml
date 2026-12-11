@@ -1,0 +1,34 @@
+[ingestion]
+raw_dir = "../data/raw"
+output_dir = "../data/ingestion"
+# inventory = "data_inventory.xlsx"
+approve_unlisted = false
+archive_originals = false
+
+[chunking]
+strategy = "structure"
+target_chars = 850
+max_chars = 1800
+table_rows = 18
+
+[chunking.profiles.sop]
+strategy = "structure"
+
+# Uncomment and verify source path and business values before an approved run.
+# [documents."example.docx"]
+# doc_id = "F002"
+# approval_status = "approved"
+# [documents."example.docx".metadata]
+# document_title = "Approved sample"
+# document_type = "policy"
+# external_api_approved = false
+
+# [documents."example.docx".parser_options.tables."1"]
+# header_rows = 1
+
+# [parsers.txt]
+# encoding = "gb18030"
+
+# [ocr]
+# engine = "tesseract"
+# language = "chi_sim+eng"

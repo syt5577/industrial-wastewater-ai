@@ -1124,3 +1124,6 @@ Business Validation
 最终目标是探索：
 
 > 如何将 RAG / LLM 技术真正应用于工业企业知识管理、业务流程辅助和专业知识问答场景。
+## 离线文档入库
+
+`python -m src.ingest` 可从已授权原件生成可追溯的父子文档快照，供现有混合检索选择加载。查看 [配置与运行说明](docs/ingestion.md)。

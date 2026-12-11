@@ -1,17 +1,10 @@
-import os
-import json
-from src.evaluation import load_eval_data,hit_at_k,reciprocal_rank_at_k
+import argparse
 from pathlib import Path
-from src.loader import load_documents
-from src.retrieval import build_bm25,bm25_search,build_faiss,faiss_search
-from langchain_openai import OpenAIEmbeddings
-from dotenv import load_dotenv
+
+from main import load_retrieval_resources
+from src.evaluation import hit_at_k, load_eval_data, reciprocal_rank_at_k
 from src.fusion import rrf_fusion
-
-
-from dotenv import load_dotenv
-from langchain_openai import ChatOpenAI
-from src.query_processing import rewrite_query
+from src.retrieval import bm25_search, faiss_search
 
 
 def evaluate_bm25(eval_data, bm25, documents):
@@ -168,33 +161,16 @@ def evaluate_rrf(eval_data, bm25, documents, vectorstore):
     return sum_hits, sum_mrr3
 
 
-def main():
-    load_dotenv()
-    api_key = os.getenv('SILICONFLOW_API_KEY')
-    BASE_DIR = Path(__file__).resolve().parent
-    formal_eval_dir = BASE_DIR / "data" / "eval" / "retrieval_eval.json"
-    colloquial_eval_path = BASE_DIR / "data" / "eval" / "retrieval_eval_colloquial.json"
-    documents_dir = BASE_DIR / "data" / "processed"
-    formal_eval_data = load_eval_data(formal_eval_dir)
-    colloquial_eval_data = load_eval_data(colloquial_eval_path)
-    documents = load_documents(documents_dir)
-    bm25 = build_bm25(documents)
-
-    embeddings = OpenAIEmbeddings(base_url="https://api.siliconflow.cn/v1",
-                              model='BAAI/bge-m3',
-                              api_key=api_key,
-                              check_embedding_ctx_length=False)
-    vectorstore = build_faiss(documents, embeddings)
-
-
-
-    load_dotenv()
-    api_key = os.getenv('SILICONFLOW_API_KEY')
-    llm = ChatOpenAI(
-        model="deepseek-ai/DeepSeek-V4.1-Flash",
-        base_url="https://api.siliconflow.cn/v1",
-        api_key=api_key,
-        temperature=0.0)
+def main(eval_path: Path | None = None):
+    base_dir = Path(__file__).resolve().parent
+    eval_path = eval_path or base_dir / "data" / "eval" / "retrieval_eval_colloquial.json"
+    colloquial_eval_data = load_eval_data(eval_path)
+    bm25, vectorstore, documents = load_retrieval_resources(cache_legacy_index=False)
+    available_ids = {doc.metadata["chunk_id"] for doc in documents}
+    expected_ids = {chunk_id for item in colloquial_eval_data for chunk_id in item["relevant_chunk_ids"]}
+    missing_count = len(expected_ids - available_ids)
+    if missing_count:
+        print(f"评估集有 {missing_count} 个标注编号未出现在当前语料，请核对评估集与语料版本。")
 
     #tra_faiss_result = faiss_evaluate(colloquial_eval_data,vectorstore)
     #new_faiss_result = new_faiss_evaluate(colloquial_eval_data,vectorstore,llm)
@@ -233,4 +209,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="评估当前 RAG 语料的检索效果")
+    parser.add_argument("--eval-data", type=Path, help="包含 rewritten_query 和 relevant_chunk_ids 的评估 JSON")
+    main(parser.parse_args().eval_data)
