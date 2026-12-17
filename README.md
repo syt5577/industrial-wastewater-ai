@@ -4,6 +4,49 @@
 
 **当前版本：V1.0 · 本地核心功能验收完成 · 尚未进行企业生产环境验收**
 
+## 开发进展与分支导航（2026-12-17）
+
+| 分支 | 当前状态 |
+| --- | --- |
+| [main](https://github.com/syt5577/industrial-wastewater-ai/tree/main) | V1.0：知识检索、规则报价、合同生成的本地业务闭环 |
+| [codex/rag-data-ingestion](https://github.com/syt5577/industrial-wastewater-ai/tree/codex/rag-data-ingestion) | V1.1 开发基线：离线文档入库、语料快照及检索接入，尚未合并至 main |
+| [codex/ingestion-tutorial](https://github.com/syt5577/industrial-wastewater-ai/tree/codex/ingestion-tutorial) | 在入库基线上新增 14 课工程实践教程；当前学习与验证分支 |
+
+### V1.1：从文档问答到可治理的检索语料
+
+业务标准可能因厂区、版本、生效时间不同而变化；表格中的指标、单位、表头和原文位置也不能在切片时丢失。因此本阶段优先解决检索之前的数据质量与证据管理问题，而不是盲目增加 Agent 数量。
+
+开发分支已包含以下实现（非 main 默认功能）：
+
+| 工程环节 | 设计与实现 |
+| --- | --- |
+| 来源盘点与授权 | 文件扫描、相对路径、SHA-256、文档审批状态、盘点清单核对 |
+| 多格式解析 | TXT、DOCX、PDF、XLSX；PDF 可选本机 OCR 并要求复核 |
+| 元数据治理 | 文档身份、修订版本、厂区/范围、有效日期及业务标准字段校验 |
+| 保真切片 | 结构、段落、固定长度策略；保护技术数值、单位、表格与风险操作，保留来源位置 |
+| 父子文档 | 子块用于检索，按配置和字符预算补充父块上下文，保留子块引用 |
+| 增量处理 | 基于文件内容、配置和解析版本等生成处理指纹，复用有效缓存，支持指定文档重跑 |
+| 质量与发布 | 发布前全量校验、处理报告、写入锁、版本快照和 CURRENT 指针；异常时阻断不安全发布或服务 |
+| 检索接入 | 可选择加载快照，复用 BM25、FAISS、Weighted RRF；索引按快照管理，保留旧语料加载方式 |
+
+```mermaid
+flowchart LR
+    A[授权原件] --> B[扫描与版本识别]
+    B --> C[解析与元数据规范化]
+    C --> D[保真切片与父子关系]
+    D --> E[质量校验]
+    E --> F[语料快照]
+    F --> G[BM25 / FAISS]
+    G --> H[RRF 与证据上下文]
+    H --> I[LLM 回答]
+```
+
+- [入库配置、运行与授权说明](https://github.com/syt5577/industrial-wastewater-ai/blob/codex/rag-data-ingestion/docs/ingestion.md)
+- [14 课入库工程教程](https://github.com/syt5577/industrial-wastewater-ai/tree/codex/ingestion-tutorial/tutorials/ingestion)：使用虚构青禾一号厂资料，按讲义、示例、独立练习、参考答案、测试和毕业项目推进。覆盖文档建模、扫描解析、切片、版本、增量、校验、快照及检索。
+- [教学衔接审查](https://github.com/syt5577/industrial-wastewater-ai/blob/codex/ingestion-tutorial/tutorials/ingestion/teaching-review.md)：修复讲义、示例与练习之间的数据结构和知识衔接问题。
+
+本阶段仍需完成独立学习验收、授权真实语料试验、扩大评估集及与 V1.0 的完整业务回归。合成数据测试不代表企业生产环境验收，也不代表检索准确率或业务效率已经提升。
+
 ## 1. 项目背景
 
 工业污水外委处理涉及客户准入、水质评估、报价、合同编制及后续业务执行。业务制度和操作经验分散在不同文档中，历史报价查询不便，合同编制也存在重复性工作。
@@ -221,7 +264,7 @@ V1.0 已完成三个业务模块的本地闭环，但仍处于原型验证阶段
 
 **下一阶段重点：RAG 深度工程化（V1.1）**
 
-- 建立可重复运行的 Document Ingestion Pipeline：解析、清洗、文档编号、元数据、切片、质量检查及增量入库。
+- 在独立开发分支已有 Document Ingestion Pipeline 实现的基础上，完成学习、测试、真实授权语料验证及合并验收。
 - 扩充经授权的知识资料，建立更充分的评估集，保留原文证据位置以支持不同切片策略对比。
 - 对照实验：BM25、向量检索、混合检索、Rerank、父子文档、Metadata Filtering、Query Rewrite。
 - 完善 Recall@K、Precision@K、MRR、引用准确性、延迟和成本评估，以实验结果驱动技术选型。
