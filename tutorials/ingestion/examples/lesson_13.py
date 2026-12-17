@@ -39,7 +39,7 @@ def _read_bytes(path: Path) -> bytes:
 
 
 def read_snapshot(root: Path, snapshot_id: str | None = None) -> dict:
-    """读取一次 CURRENT，只验证和读取选定代次。"""
+    """固定历史编号或当前编号，返回该代编号和三个已校验的记录列表。"""
     root = Path(root).resolve()
     if snapshot_id is None:
         snapshot_id = _read_bytes(root / "CURRENT").decode("ascii").strip()
@@ -83,7 +83,7 @@ def _write_bytes(path: Path, data: bytes) -> None:
 def publish_snapshot(
     root: Path, documents: list[dict], parents: list[dict], children: list[dict]
 ) -> str:
-    """发布已通过业务校验的记录。"""
+    """发布上游已校验的三组记录，返回写入 CURRENT 的快照编号。"""
     grouped = dict(zip(FILES.values(), (documents, parents, children), strict=True))
     if any(not isinstance(record, dict) for records in grouped.values() for record in records):
         raise ValueError("发布记录必须是 JSON 对象")

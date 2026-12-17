@@ -48,6 +48,28 @@ def _table_text(rows: list[list]) -> str:
     return "\n".join(" | ".join("" if value is None else str(value) for value in row) for row in rows)
 
 
+def demo_table_block() -> dict:
+    """模拟一张带零值和空行的工作表，形状与 parse_xlsx() 的结果一致。"""
+    rows = [
+        ["指标", "限值", "单位"],
+        ["COD", "≤ 120", "mg/L"],
+        ["异常次数", 0, None],
+        [None, None, None],
+    ]
+    return {
+        "kind": "table",
+        "text": _table_text(rows),
+        "rows": rows,
+        "cell_addresses": [
+            ["A1", "B1", "C1"],
+            ["A2", "B2", "C2"],
+            ["A3", "B3", "C3"],
+            ["A4", "B4", "C4"],
+        ],
+        "source": {"sheet": "限值", "range": "A1:C4"},
+    }
+
+
 def parse_xlsx(path: Path) -> list[dict]:
     from openpyxl import load_workbook
     from openpyxl.utils.cell import get_column_letter, range_boundaries

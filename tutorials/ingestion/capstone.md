@@ -1,6 +1,6 @@
 # 毕业项目｜可重跑的管道与可回查的引用
 
-完成第 12–14 课后，运行 [capstone.py](capstone.py)。它把独立示例中的扫描、解析、归一化、切片、文档版本、缓存、校验、发布和检索函数连起来。演练原件全部来自本目录的合成样本。
+完成第 12–14 课后，从毕业项目回看前面各课。第 01 课的元数据契约和第 12 课的批次编排原则体现在工程入口里。入口直接复用第 02、04–11、13、14 课的函数。第 04 课再调用第 03 课的四格式解析器。演练原件均为合成样本。 [capstone.py](capstone.py)
 
 ## 快速运行
 
@@ -19,7 +19,7 @@ C_… | 接收规程.txt | {'line_end': 3, 'line_start': 3}
 常规接收的虚构指标：进水采样点 COD ≤ 120 mg/L，核对原样与记录编号。
 ```
 
-## 亲手完成三轮验证
+## 亲手验证成功、改版和故障
 
 在仓库根目录下执行以下命令。教学输入和输出分开，便于检查数据流及临时产物。
 
@@ -34,6 +34,11 @@ python -m tutorials.ingestion.capstone search demo-ingestion-out "COD"
 3. **注入失败。** 在原件副本目录增加一个空的 `空白.txt`，再构建。检查失败阶段和文件名。旧 `CURRENT` 应保持第 2 轮成功发布的版本。移走空白文件，运行应恢复成功。
 4. **改变规则。** 用 `--rules-version v2` 重跑，观察所有受影响的文件重新处理。这个步骤只演示指纹失效。如果转换输出保持相同，快照 ID 可以保持相同。
 5. **验证父子关系。** 打开第 1 条命中的子块，从 `metadata.parent_id` 到 `parent_chunks.jsonl` 查同版本父块，核对 `source_file` 和 `source`。
+6. **构造父子断链。** 运行下面的测试。它先发布一个正确快照，再让处理阶段返回指向不存在的父块的子记录。预期问题代码是 `PARENT_LINK`，发布入口没有生成新快照，`CURRENT` 仍能读到第一次发布的 ID。这个故障发生在发布前，直接编辑已发布 JSONL 会触发第 13 课的文件校验。 [断链验收](tests/test_capstone.py)
+
+```console
+python -m unittest tutorials.ingestion.tests.test_capstone.CapstoneTests.test_broken_parent_link_blocks_publisher -v
+```
 
 ## 可选的四格式演练
 

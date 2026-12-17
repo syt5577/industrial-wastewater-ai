@@ -1,102 +1,113 @@
-# 第 11 课　数据校验、异常处理和日志
+# 第 11 课 · 把入库失败表示成可定位的问题
 
-建议用时 45 分钟。先完成第 8 课的父子块关联和第 10 课的增量处理。本课把可预测的数据问题与运行时异常分别报告，用一个可测试的验收门决定产物能否交给下一课的发布流程。
+## 企业问题与本课目标
 
-| 学习等级 | 目标 |
-| --- | --- |
-| 必须独立掌握 | 写出空值、重复 ID 和父子关联的基本校验。处理预期的读取错误并报告稳定的错误码。 |
-| 能够理解和修改 | 扩展来源位置、文档状态或有效期规则，并为排查添加恰当的上下文字段。 |
-| 仅需了解 | 多阶段验证、告警汇聚及正式项目的审批规则边界。 |
+虚构的青禾一号厂上传新版规程。一段文字只剩空格，另一段却指向旧版父块。如果程序直接发布，检索即使命中，也可能拿不到足够的正确上下文。本课的目标是**在发布前检查记录与关联，并用稳定的问题结构报告失败**。
 
-## 1. 企业业务问题
+先读第 08 课的父子关系和第 10 课的缓存流程。需要知道字典、集合及 `try/except` 的基本行为。本课只用标准库。
 
-虚构的青禾一号厂上传规程新版。一个子块正文只剩空格，一个子块错接到旧版父块。检索也许还能返回命中的 ID，但答案会引用空内容或带入过期条件。上传文件还可能是损坏的 Excel，批处理需要把这类问题记清楚，等待人员修复后重跑。
+- **A级 · 必须掌握**　能检查空白、重复 ID、父子关联，并为预期的读取失败生成问题记录。
+- **B级 · 理解原理**　能区分校验结果与面向排查的日志，明白为什么要检查版本。
+- **C级 · 了解即可**　知道正式项目在发布前还检查来源坐标、审批与有效期。
 
-## 2. 前置知识
+## 输入、字段与预期输出
 
-需要理解 `doc_id`、`revision_id`、`parent_id` 与 `chunk_id` 的区别。熟悉字典和集合，知道 `try/except` 捕获异常时程序会走到哪里。建议先重跑第 8 课示例，观察三个层级的 ID。
-
-## 3. 技术原理
-
-先建立 ID 到记录的索引，再按两个层次校验。
-
-1. **记录自身完整。** 文档要有身份和版本。父块、子块要有非空正文。每种 ID 在所属集合内必须唯一。
-2. **记录之间一致。** 父块、子块要指向同一文档版本。子块的父块要存在，父块应有子块，文档也要有可关联的可检索内容。
-
-规则错误可以累积成 `list[dict]`，一次展示多个错误。日志用 `code` 和 `entity_id` 定位问题。单文件读取失败适合在文件边界捕获 `OSError` 或解码错误，转换成责任明确的问题记录。无意捕获所有异常容易掩盖程序缺陷。正式发布前还需要检查来源位置和审批状态。
-
-## 4. 最小可运行示例
-
-先把下面几行写到空白文件，观察空格字符串被判断为缺少正文。 [完整示例代码](../examples/lesson_11.py)
+`validate(documents, parents, children)` 接受三个列表。下面是一份完整的演练语料。教学中的厂区、规则与数值均为虚构。
 
 ```python
-chunk = {"metadata": {"chunk_id": "C1"}, "page_content": "   "}
-if not chunk["page_content"].strip():
-    print("EMPTY_CHUNK", chunk["metadata"]["chunk_id"])
+documents = [{"metadata": {"doc_id": "DEMO-01", "revision_id": "DEMO-01-v1"}}]
+parents = [{
+    "metadata": {"doc_id": "DEMO-01", "revision_id": "DEMO-01-v1", "parent_id": "P1"},
+    "page_content": "青禾一号厂示例规程",
+}]
+children = [{
+    "metadata": {"doc_id": "DEMO-01", "revision_id": "DEMO-01-v1", "parent_id": "P1", "chunk_id": "C1"},
+    "page_content": "   ",
+}]
 ```
 
-从仓库根目录运行完整示例，检查父子链接，并把发现的问题送到日志。示例只依赖标准库。
-
-```bash
-python -m tutorials.ingestion.examples.lesson_11
-```
-
-## 5. 输入、输出与执行结果
-
-例子有一个文档 `DEMO-01`、一个父块 `P1`，以及正确指向 `P1` 的空白子块 `C1`。数据全部虚构。校验返回如下问题列表。
+每类 ID 在所属集合里必须唯一。父块和子块都要有非空正文，并与文档使用相同的 `doc_id` 和 `revision_id`。子块另通过 `parent_id` 关联同一文档版本的父块。示例中只有子块为空，输出为以下问题列表。
 
 ```python
 [{"code": "EMPTY_CHUNK", "entity_id": "C1", "severity": "error"}]
 ```
 
-标准错误流输出日志，标准输出给出操作结论。
+`code` 是可断言的错误码，`entity_id` 是文档或块的业务标识，`severity` 是严重级别。本课只产生 `"error"`。没有问题时返回 `[]`，供后续编排正常推进。
 
-```text
-ERROR EMPTY_CHUNK C1
-发布检查：阻止发布
+独立练习 `read_for_ingestion(path, doc_id)` 接收合成原件的 `Path` 和业务 ID，返回 `(正文或 None, 问题列表)`。正常输入保留解码后的正文空白。通过 `Path.read_text(encoding="utf-8")` 读取时，系统的不同换行符统一成 `\n`。以下各例使用 `doc_id="DEMO-01"`，问题包含 `entity_id="DEMO-01"` 和 `severity="error"`。
+
+| 原件输入 | 返回正文 | 问题码 |
+| --- | --- | --- |
+| 不存在，或者无法打开 | `None` | `READ_FAILED` |
+| `b"\xff"` | `None` | `READ_FAILED` |
+| `b" \n\t"` | `None` | `EMPTY_SOURCE` |
+| UTF-8 文本 `"  青禾一号厂 COD ≤ 120 mg/L。\n"` | 保留边界空白的解码文本 | 无，返回 `[]` |
+
+## 从最小实现到完整示例
+
+1. **先检查一条正文。** 对比空字符串和只含空格的字符串。通过 `strip()` 判断，保留原记录供后续追踪。
+
+   ```python
+   record = {"metadata": {"chunk_id": "C1"}, "page_content": "   "}
+   if not record["page_content"].strip():
+       print("EMPTY_CHUNK", record["metadata"]["chunk_id"])  # EMPTY_CHUNK C1
+   ```
+
+2. **再查关联。** 逐一用文档、父块、子块的 ID 建索引，赋值前查重复。按 `parent_id` 找到记录后，再比较父块的 `(doc_id, revision_id)` 是否和子块一致。把上方父块的版本改为 `DEMO-01-v2`，关注 `DOCUMENT_LINK` 和 `PARENT_LINK`。
+3. **让结果与日志各有用处。** 先获取问题列表，再把错误码和业务 ID 交给 `log_issues()`。示例将日志送到标准错误流，把发布检查结论送到标准输出。捕获两个输出流可分别观察，自动化测试可直接断言返回列表。 [示例源码](../examples/lesson_11.py)
+
+   ```console
+   python -m tutorials.ingestion.examples.lesson_11
+   ```
+
+   ```text
+   ERROR EMPTY_CHUNK C1
+   发布检查：阻止发布
+   ```
+
+4. **在文件边界处理读取失败。** 用临时目录中的不存在路径测试 `OSError`，再用字节 `b"\xff"` 做 UTF-8 解码反例。只捕获可预期的读取与解码错误，方便定位程序其他位置的缺陷。
+
+## 独立练习
+
+补全 `read_for_ingestion(path, doc_id)`。严格使用 UTF-8，保留成功正文，只用去掉边界空白的副本判断正文是否为空。每个失败返回 `None` 和一条问题，错误码按前面的输入表决定。保持原件只读，让调用方选择何时写日志。 [练习模板](../exercises/lesson_11.py)
+
+## 测试与验收
+
+| 测试组 | 怎样观察 | 企业工程理由 |
+| --- | --- | --- |
+| 单条记录 | 空块与重复 ID 分开验证，检查错误码和业务 ID。 | 避免空证据进入索引，避免同 ID 的产物被覆盖。 |
+| 跨记录关联 | 验证正确链路、父块缺失、父块跨版本。 | 分辨能命中与能回到正确版本的区别。 |
+| 文件读取 | 用完整元组比较四类输入，并核对原件字节。 | 原件可复核，失败原因可供后续重跑。 |
+| 日志 | 捕获一条 `code entity_id` 错误日志。 | 便于运维定位，同时减少正文暴露。 |
+
+第一条命令测试自己的读取实现。模板未补全会报 `NotImplementedError`，完成后输出 `第 11 课练习通过`。第二条命令复用同一组测试验收参考实现，再测关联与日志。 [本课测试](../tests/test_lessons_10_11.py)
+
+```console
+python -m tutorials.ingestion.exercises.lesson_11
+python -m unittest tutorials.ingestion.tests.test_lessons_10_11.QualityTests -v
 ```
 
-把子块正文改为「教学示例：COD ≤ 120 mg/L。」后运行。空白问题消失，发布检查通过。
+完成后再查看参考答案。执行 `python -m tutorials.ingestion.solutions.lesson_11` 会输出 `READ_FAILED` 和相应的结果元组。 [参考答案](../solutions/lesson_11.py)
 
-## 6. 分步骤动手练习
+## 综合任务
 
-1. 从一条正确的文档记录开始，用三个字典分别按文档、父块和子块 ID 建索引。
-2. 把一条子块的 `parent_id` 改成一个不存在的 ID。检查结果中有 `PARENT_LINK`，并查看哪些父块因此失去子块。
-3. 把父块的 `revision_id` 改为旧版本，保持 ID 和正文不变。解释为什么仅验证「父块 ID 存在」会漏掉问题。
-4. 读取一份不存在的本地临时文件，捕获预期异常。打印用于排查的文件业务 ID 和错误码。
+先将空白子块替换为一条有效正文，复制语料做两个反例。一份把 `parents` 改为空列表；另一份保留 `P1`，将父块 `metadata.revision_id` 改为 `DEMO-01-v2`。两个结果都应包含 `PARENT_LINK`，旧版父块还会产生 `DOCUMENT_LINK`，失去可用关联的文档或父块可能再报告空关联。把结果传给 `log_issues()`，确认两批都无法发布。思考一份文档通过读取检查后，哪些错误仍需要全批次校验才能发现。
 
-## 7. 需要独立完成的代码任务
+## 常见错误与排查
 
-实现 `read_for_ingestion(path, doc_id)`，读取 UTF-8 文件并返回 `(正文或 None, 问题列表)`。正常文本保留原样，空白文件返回 `EMPTY_SOURCE`，文件不存在或 UTF-8 解码失败返回 `READ_FAILED`。问题结构沿用示例中的 `code`、`entity_id` 和 `severity`。可尝试将问题交给 `log_issues()`，确认日志只含错误码和业务 ID。写完自测后再看参考答案。 [练习文件](../exercises/lesson_11.py) · [参考答案](../solutions/lesson_11.py)
+- 全是空格的正文通过时，在判定表达式中检查 `strip()`。
+- 重复记录悄悄消失时，确认在给字典键赋值前检测冲突。
+- 关联只核对了 ID 时，再核对父块和文档的 `revision_id`。
+- 日志出现正文或整个路径时，回看传给日志函数的字段。
 
-## 8. 常见错误与排查
+## 面试问题
 
-| 现象 | 排查动作 |
-| --- | --- |
-| 空格正文通过 | 尝试 `"   "` 和 `"\n"`，确保检查前调用 `strip()`。 |
-| 被覆盖的重复记录查不到 | 字典赋值前检查键是否已存在，保留错误码供审阅。 |
-| 子块接到其他版本 | 同时比较 `doc_id` 与 `revision_id`，并核对父块与文档关系。 |
-| 批处理中错误文件没有记录 | 确认异常在单文件边界被转换成问题项。保留拒绝发布的路径。 |
-| 日志出现多余的正文或路径 | 日志参数中只传预先选定的业务 ID 与错误码。 |
+1. 为什么读取阶段和发布阶段都要检查？各举一个只有该阶段能发现的错误。
+2. 用户删除旧版规程，语料库仍引用其子块时，最先有哪些可观测现象？
+3. 运维日志应怎样定位一个失败块？怎样保留信息又避免带出原文？
 
-## 9. 验收标准
+## 正式项目对照
 
-- 空正文时出现 `EMPTY_CHUNK`，有效的文档与父子链得到空问题列表。
-- 重复子 ID 出现 `DUPLICATE_ID`，父块不存在或版本不同能触发关联问题。
-- 三类读取输入分别得到预期结果，并能独立解释为什么读取失败和数据校验失败适合用同一份报告表示。
-- 发生这类错误时，能说出应保留哪些诊断信息及为什么要拒绝把错误产物提供给检索。
-
-## 10. 正式项目文件、函数及设计
-
-以下链接固定到课程审查点 `725263a`。
-
-- `src/ingest/models.py` 中的 `Issue` 是 dataclass，包含问题码、消息、严重程度及可选位置。教学版保留最小的可断言问题结构。 [Issue](https://github.com/syt5577/industrial-wastewater-ai/blob/725263affa894aa5f8a3d3541324bae423e2a474/src/ingest/models.py#L5-L11)
-- `src/ingest/validate.py` 中的 `validate_corpus()` 校验文档元数据、审批、来源范围、父子关系和空文档。其 `_by_id()` 对完全相同的重复行发出警告并折叠，对同 ID 的不同记录报错。本课将两类重复一律报错，以便专注于唯一性约束。 [校验与去重](https://github.com/syt5577/industrial-wastewater-ai/blob/725263affa894aa5f8a3d3541324bae423e2a474/src/ingest/validate.py#L9-L99)
-- `src/ingest/pipeline.py` 的 `_process()` 检查空文件、空解析结果及扫描后原件变化，并对单文件产物做校验。该文件的 `_process_run()` 再检查整个候选语料，合格后发布。 `run()` 为非预检运行保存 `processing_report.json`。 [单文件检查](https://github.com/syt5577/industrial-wastewater-ai/blob/725263affa894aa5f8a3d3541324bae423e2a474/src/ingest/pipeline.py#L91-L110) · [批处理与报告](https://github.com/syt5577/industrial-wastewater-ai/blob/725263affa894aa5f8a3d3541324bae423e2a474/src/ingest/pipeline.py#L221-L273)
-- 正式项目对撤回、过有效期、来源离线和外部授权变化有独立判断。只要文件能读、ID 合法就发布的练习策略只适用于合成样本。 [发布前业务检查](https://github.com/syt5577/industrial-wastewater-ai/blob/725263affa894aa5f8a3d3541324bae423e2a474/src/ingest/pipeline.py#L121-L148)
-
-## 11. 面试问题
-
-1. 为什么在读取阶段和发布阶段都要做检查？请各举一个另一个阶段无法独立发现的错误。
-2. 完全相同的记录重复和不同文本共享一个 `chunk_id`，在知识库中会造成哪些不同的后果？
-3. 如何让运维人员排查某份文档，又避免把文档正文写进日志？
+- `Issue` 保存错误码、消息、严重级别与可选位置。`validate_corpus()` 检查文档元数据、审批、来源、父子版本和空文档。正式代码对完全相同的重复行告警并折叠，对冲突 ID 报错。教学版把两类重复都作错误处理。 [models.py](../../../src/ingest/models.py#L5) · [validate.py](../../../src/ingest/validate.py#L25)
+- `_process()` 检查空原件、解析产物和处理期间的源字节变化。`_process_run()` 再检查整个候选语料，`run()` 为非预检运行保存 `processing_report.json`。处理状态和报告、发布使用判断分别对应编排中的阶段。 [pipeline.py](../../../src/ingest/pipeline.py#L91) · [报告与发布](../../../src/ingest/pipeline.py#L221)
+- 教学毕业项目的 `build()` 在缓存前和整批发布前调用本课的 `validate()`。它在文件循环额外记录异常发生阶段与来源。下一课将这一顺序放进小型的批次编排。 [capstone.py](../capstone.py#L106) · [第 12 课](12-pipeline.md)

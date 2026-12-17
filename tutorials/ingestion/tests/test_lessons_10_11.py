@@ -9,7 +9,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from tutorials.ingestion.examples.lesson_10 import processing_key, read_cache, write_cache
-from tutorials.ingestion.examples.lesson_11 import log_issues, validate
+from tutorials.ingestion.examples.lesson_11 import demo_corpus, log_issues, validate
+from tutorials.ingestion.exercises.lesson_10 import check_exercise as check_cache_exercise
+from tutorials.ingestion.exercises.lesson_11 import check_exercise as check_read_exercise
 from tutorials.ingestion.solutions.lesson_10 import cache_action
 from tutorials.ingestion.solutions.lesson_11 import read_for_ingestion
 
@@ -47,59 +49,41 @@ class IncrementalTests(unittest.TestCase):
             (cache / f"{key}.json").write_text("{", encoding="utf-8")
             self.assertIsNone(read_cache(cache, key))
 
-    def test_exercise_has_no_write_side_effects(self):
-        key = processing_key(self.file_hash, self.metadata, "v1")
-        with TemporaryDirectory() as directory:
-            cache = Path(directory)
-            self.assertEqual(cache_action(cache, self.file_hash, self.metadata, "v1"), "重新处理")
-            self.assertEqual(list(cache.iterdir()), [])
-            write_cache(cache, key, {})
-            before = (cache / f"{key}.json").read_bytes()
-            self.assertEqual(cache_action(cache, self.file_hash, self.metadata, "v1"), "复用缓存")
-            self.assertEqual(cache_action(cache, self.file_hash, self.metadata, "v1", force=True), "重新处理")
-            self.assertEqual((cache / f"{key}.json").read_bytes(), before)
+    def test_cache_solution_passes_learner_checks(self):
+        check_cache_exercise(cache_action)
 
 
 class QualityTests(unittest.TestCase):
     def setUp(self):
-        doc = {"doc_id": "DEMO-01", "revision_id": "DEMO-01-v1"}
-        self.document = {"metadata": doc}
-        self.parent = {"metadata": {**doc, "parent_id": "P1"}, "page_content": "虚构规程"}
-        self.child = {
-            "metadata": {**doc, "parent_id": "P1", "chunk_id": "C1"},
-            "page_content": "教学示例：COD ≤ 120 mg/L。",
-        }
+        self.documents, self.parents, self.children = demo_corpus("教学示例：COD ≤ 120 mg/L。")
 
     def test_valid_records_and_nonblank_content(self):
-        self.assertEqual(validate([self.document], [self.parent], [self.child]), [])
-        invalid = {**self.child, "page_content": " \n "}
-        issues = validate([self.document], [self.parent], [invalid])
+        self.assertEqual(validate(self.documents, self.parents, self.children), [])
+        issues = validate(*demo_corpus(" \n "))
         self.assertEqual(issues, [{"code": "EMPTY_CHUNK", "entity_id": "C1", "severity": "error"}])
 
-    def test_duplicate_ids_and_bad_parent_version_block_publication(self):
-        wrong = deepcopy(self.parent)
-        wrong["metadata"]["revision_id"] = "DEMO-01-v2"
-        issues = validate([self.document], [wrong], [self.child, self.child])
-        self.assertTrue({"DUPLICATE_ID", "DOCUMENT_LINK", "PARENT_LINK"}.issubset(
-            issue["code"] for issue in issues
-        ))
+    def test_empty_and_duplicate_corpora_block_publication(self):
+        issues = validate(self.documents, self.parents, self.children * 2)
+        self.assertEqual([issue["code"] for issue in issues], ["DUPLICATE_ID"])
         self.assertIn("EMPTY_CORPUS", {issue["code"] for issue in validate([], [], [])})
 
-    def test_exercise_returns_safe_issue_and_log(self):
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "规程.txt"
-            self.assertEqual(read_for_ingestion(path, "DEMO-01")[1][0]["code"], "READ_FAILED")
-            path.write_bytes(b"\xff")
-            body, issues = read_for_ingestion(path, "DEMO-01")
-            self.assertIsNone(body)
-            logger = logging.getLogger("ingestion-tutorial-tests")
-            with self.assertLogs(logger, level="ERROR") as captured:
-                log_issues(issues, logger)
-            self.assertEqual(captured.output, ["ERROR:ingestion-tutorial-tests:READ_FAILED DEMO-01"])
-            path.write_text("  ", encoding="utf-8")
-            self.assertEqual(read_for_ingestion(path, "DEMO-01")[1][0]["code"], "EMPTY_SOURCE")
-            path.write_text("青禾一号厂", encoding="utf-8")
-            self.assertEqual(read_for_ingestion(path, "DEMO-01"), ("青禾一号厂", []))
+    def test_parent_links_require_existing_same_version_parent(self):
+        wrong_parents = deepcopy(self.parents)
+        wrong_parents[0]["metadata"]["revision_id"] = "DEMO-01-v2"
+        issues = validate(self.documents, wrong_parents, self.children)
+        self.assertTrue({"DOCUMENT_LINK", "PARENT_LINK"}.issubset(issue["code"] for issue in issues))
+        issues = validate(self.documents, [], self.children)
+        self.assertTrue({"PARENT_LINK", "EMPTY_DOCUMENT"}.issubset(issue["code"] for issue in issues))
+
+    def test_read_solution_passes_learner_checks(self):
+        check_read_exercise(read_for_ingestion)
+
+    def test_log_keeps_only_issue_code_and_entity_id(self):
+        issues = validate(*demo_corpus(" "))
+        logger = logging.getLogger("ingestion-tutorial-tests")
+        with self.assertLogs(logger, level="ERROR") as captured:
+            log_issues(issues, logger)
+        self.assertEqual(captured.output, ["ERROR:ingestion-tutorial-tests:EMPTY_CHUNK C1"])
 
 
 if __name__ == "__main__":

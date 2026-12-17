@@ -1,42 +1,27 @@
-# 第 04 课　解析器分发
+# 第 04 课 · 把文件分发给对应的解析器
 
-## 企业问题
+## 企业问题与本课目标
 
-青禾一号厂的培训资料由值班日志、Word 操作说明、Excel 表格和 PDF 附件组成。下游需要用同一种方式接收正文和来源位置。青禾一号厂及本课数值均为虚构，其中 COD ≤ 120 mg/L 仅用于演示。
+青禾一号厂的演练资料有值班日志、Word 操作说明、Excel 表格和 PDF。**本课目标是让调用方用同一个函数处理不同格式，并能判断失败发生在分发还是读取阶段。** 青禾一号厂及全部限值均为虚构。
 
-## 前置知识
+前置知识是第 02 课的目录扫描和第 03 课的格式解析。TXT 分发及本课练习只用标准库。 [第 02 课](02-scan.md) · [第 03 课](03-formats.md)
 
-完成第 02 课的目录扫描和第 03 课的格式解析。能用 `Path.suffix` 取扩展名，能把函数放入字典并按键调用。
+- **A级 · 必须掌握**　从路径查到解析函数，调用并原样返回解析块，区分未知后缀和读取失败。
+- **B级 · 理解原理**　理解扫描名单与分发表的关系，知道何时会加载可选格式的依赖。
+- **C级 · 了解即可**　知道正式分发器还可以接收格式参数和 OCR 实例。
 
-- **必须独立掌握**　写出按扩展名分发的函数，并定位分发失败和解析失败。
-- **能够理解和修改**　给合成日志增加路由，验证输入和输出字段。
-- **仅需了解**　正式管道如何将格式配置或 OCR 实例交给解析器。
+## 输入、字段与预期输出
 
-## 技术原理
+`parse(path: Path) -> list[dict]` 接收一个路径。`Path.suffix.lower()` 提供带点的小写后缀。输出按原文顺序排列，每个块有 `kind`、`text` 和 `source`。具体来源字段由第 03 课的解析器提供。
 
-| 步骤 | 输入 | 输出 |
+| 扩展名 | 函数 | `source` 中的定位 |
 | --- | --- | --- |
-| 扫描 | 根目录和允许的扩展名 | 待处理文件路径 |
-| 分发 | 一个 `Path` | 按扩展名选中的解析函数 |
-| 解析 | 被选中的文件 | 按原文先后排序的 `list[dict]` |
+| `.txt` | `parse_txt` | `line_start`、`line_end` |
+| `.docx` | `parse_docx` | `block`，表格还有 `table` |
+| `.xlsx` | `parse_xlsx` | `sheet`、`range` |
+| `.pdf` | `parse_pdf` | `page`。缺少可读文本层时可能返回 `kind="needs_review"` 的块 |
 
-统一的记录至少包含 `kind`、`text` 和 `source`。TXT 的 `source` 是行号，PDF 是页码，XLSX 是工作表与单元格范围。调用方根据来源类型取相应字段。解析函数已经选定后，编码错误、文件损坏和可选依赖缺失会从该函数抛出。扩展名是路由依据，文件是否符合该格式仍由解析器验证。
-
-## 最小示例
-
-`PARSERS` 存储扩展名和函数的映射。第 03 课解析器把可选依赖的导入放在对应函数里，运行本课 TXT 例子只需要 Python 标准库。[完整示例](../examples/lesson_04.py)
-
-```python
-def parse(path):
-    parser = PARSERS.get(path.suffix.lower())
-    if parser is None:
-        raise ValueError(f"未支持的扩展名 {path.suffix}")
-    return parser(path)
-```
-
-### 输入与输出
-
-示例在临时目录写入下面三行，第二行空白。后缀故意使用大写 `.TXT`。
+示例文件 `青禾接收演示.TXT` 含下面三行，第二行空白。练习中的 `青禾演练.LOG` 与 `青禾演练.TXT` 使用同一份内容。
 
 ```text
 青禾一号厂（合成数据）
@@ -44,13 +29,7 @@ def parse(path):
 COD ≤ 120 mg/L（虚构限值）
 ```
 
-在仓库根目录运行。
-
-```bash
-python -m tutorials.ingestion.examples.lesson_04
-```
-
-输出包含两条正文记录。每条的行号都从原文件的第 1 行起计算。
+三个文件分别解析后的预期内容如下。正文块使用一基、闭区间行号。
 
 ```json
 [
@@ -59,42 +38,78 @@ python -m tutorials.ingestion.examples.lesson_04
 ]
 ```
 
-## 分步骤练习
+还有三种结果可用于辨别代码走到了哪里。
 
-1. 在示例中打印 `path.suffix` 和 `path.suffix.lower()`，观察查字典之前的值。
-2. 用仅有名称的 `Path("不支持.bin")` 调用 `parse()`，确认它在尝试读文件前就抛出 `ValueError`。
-3. 把不存在的 `Path("缺失.txt")` 交给 `parse()`，确认扩展名可以路由，随后 TXT 解析器报告文件缺失。
+| 输入 | 预期结果 | 发生位置 |
+| --- | --- | --- |
+| 存在且只有一个换行符的 `空白.txt` | `[]` | TXT 解析器完成读取，未发现正文 |
+| `不支持.bin` | `ValueError` | 分发表没有这个后缀 |
+| 不存在的 `缺失.txt` | `FileNotFoundError` | 已进入 TXT 解析器，文件读取失败 |
 
-## 独立代码任务
+## 从最小实现到完整示例
 
-在 `parse_with_logs(path: Path) -> list[dict]` 中复制路由表，将 `.log` 指向 TXT 解析器。在临时目录生成一份合成的 `.LOG` 值班日志。运行代码并核对第一条来源行号。额外检查无扩展名路径仍会显式报错。[练习](../exercises/lesson_04.py) · [参考答案](../solutions/lesson_04.py)
+1. **先取后缀。** `Path("青禾接收演示.TXT").suffix` 是 `.TXT`，调用 `.lower()` 后变成 `.txt`。字典键使用同一种写法。
+2. **查到函数之后再读文件。** 字典保存的值是函数对象 `parse_txt`。`routes.get(".txt")` 得到的值可以调用，`routes.get(".bin")` 得到 `None`。
 
-```bash
+   ```python
+   from pathlib import Path
+   from tutorials.ingestion.examples.lesson_03 import parse_txt
+
+   path = Path("青禾接收演示.TXT")
+   routes = {".txt": parse_txt}
+   handler = routes.get(path.suffix.lower())
+   print(handler is parse_txt)  # True
+   ```
+
+3. **补齐其他格式和失败分支。** 完整示例先判断路由是否存在，再用 `handler(path)` 读取。每种可选格式的库由对应解析函数内部导入。`.txt` 路由可以在只安装 Python 的环境运行。
+
+   ```console
+   python -m tutorials.ingestion.examples.lesson_04
+   ```
+
+   命令先打印上面的 JSON，再逐行打印 `空白.txt 返回 []`、`不支持.bin 触发 ValueError` 和 `缺失.txt 触发 FileNotFoundError`。 [示例源码](../examples/lesson_04.py)
+
+## 独立练习
+
+完成 `parse_with_logs(path: Path) -> list[dict]`。先复制示例的 `PARSERS`，把 `.log` 对应到 `parse_txt`，用复制后的映射完成查找和调用。保留已有路由以及解析错误原有的类型。
+
+练习校验第一个输入表格后的两条完整记录，适用于 `.LOG` 和 `.TXT`。内容只有一个换行符的 `空白.log` 返回 `[]`。无扩展名和 `不支持.bin` 均应触发 `ValueError`。不存在的 `缺失.log` 必须进入新路由并报告 `FileNotFoundError`。 [练习模板](../exercises/lesson_04.py)
+
+## 测试与验收
+
+| 检查 | 怎样观察 | 企业工程理由 |
+| --- | --- | --- |
+| 两个路由、相同块格式 | 比较 `.LOG` 和 `.TXT` 的完整内容及行号 | 下游可以用同一种方式读取正文和定位 |
+| 三种失败结果 | 对照空列表、未知后缀和读取错误 | 批处理据此区分空文档、配置遗漏和文件缺失 |
+| 原映射的内容 | 在练习运行前后比较 `PARSERS` | 教学函数的扩展不会改变其他调用方接受的格式 |
+| 选择单个可选解析器 | 用替身测试确认 `.PDF` 原路径仅交给 PDF 函数一次 | 分发层无需安装各格式依赖就能测试 |
+
+第一条命令检查你自己的函数，补全后应打印 `第 04 课练习通过`。第二条命令使用同一组练习断言检查参考实现，还会测试示例的原有路由。 [练习与示例测试](../tests/test_lessons_04_06.py)
+
+```console
 python -m tutorials.ingestion.exercises.lesson_04
+python -m unittest tutorials.ingestion.tests.test_lessons_04_06.DispatcherTests -v
 ```
+
+完成后可用 `python -m tutorials.ingestion.solutions.lesson_04` 查看 `.LOG` 返回的两条记录。 [参考答案](../solutions/lesson_04.py)
+
+## 综合任务
+
+在临时目录创建 `青禾.TXT` 和 `青禾.LOG`，两份文件都写入前面的三行合成文本。分别用第 02 课的 `scan_files()` 接收 `{".txt"}` 和 `{".txt", ".log"}`。首次扫描得到 1 条路径，第二次得到 2 条。对第二次输出调用练习函数，打印各文件第二块的正文及 `source`。两条正文都应是 `COD ≤ 120 mg/L（虚构限值）`，定位均为 `{"line_start": 3, "line_end": 3}`。第 05 课会消费这个带正文和来源的块。
 
 ## 常见错误与排查
 
-| 现象 | 排查 |
-| --- | --- |
-| `.TXT` 报未支持 | 检查映射键是否带点，分发时是否调用了 `.lower()` |
-| 读 TXT 时提示缺少 Excel 库 | 检查是否在模块顶层导入可选第三方库 |
-| 名称以 `.pdf` 结尾的文件仍解析失败 | 核对文件是否真为 PDF、是否损坏、是否为扫描件，再查看对应解析器的错误 |
+- 大写扩展名报错时，检查查找时用的是 `.suffix.lower()`，并确认映射键带点。
+- 导入模块就尝试读文件时，检查字典定义里是否写成了 `parse_txt(path)`。
+- PDF 扫描页出现空 `text` 时，先看 `kind` 是否为 `needs_review`。
+- 编辑分发表后扫描遗漏某个格式时，检查扫描调用传入的后缀集合。
 
-## 验收
+## 面试问题
 
-- 大写和小写扩展名应命中同一解析函数。
-- 已支持的格式应保留自己的来源定位字段。
-- `.LOG` 扩展只作用于练习路由。示例的 `PARSERS` 内容保持原样。
-- 不支持的扩展名应得到可理解的异常。
+1. 添加一种新格式时，扫描器、分发器、格式解析器各负责哪一步？
+2. 如何区分读取失败和解析成功但无正文？它们需要怎样记录？
 
-## 正式项目的实现
+## 正式项目对照
 
-- `src/ingest/parsers/__init__.py` 中的 `parse(path, options, ocr=...)` 还支持 Markdown，可向解析器传入配置和 OCR 实例。其产物为 `ParsedDocument`，包含有序 `ParsedBlock` 与结构化 `Issue`。本课使用轻量字典和直接异常，把分发机制独立出来练习。[正式分发函数](https://github.com/syt5577/industrial-wastewater-ai/blob/725263affa894aa5f8a3d3541324bae423e2a474/src/ingest/parsers/__init__.py#L14-L25) · [正式数据类型](https://github.com/syt5577/industrial-wastewater-ai/blob/725263affa894aa5f8a3d3541324bae423e2a474/src/ingest/models.py#L1-L38)
-- `src/ingest/pipeline.py` 中的 `_process()` 把文件配置传给解析器，检查解析问题和源文件哈希，再调用切片。格式失败可以按文件追踪，解析器无需负责批处理策略。[正式调用链](https://github.com/syt5577/industrial-wastewater-ai/blob/725263affa894aa5f8a3d3541324bae423e2a474/src/ingest/pipeline.py#L91-L108)
-
-## 面试题
-
-1. 支持一种新格式时，扫描的扩展名列表、分发表和解析器各需要什么改动？
-2. 为什么分发能依据后缀，格式验证仍应该在解析器中完成？
-3. 批处理中一个文件读取失败时，报告应保存哪些字段才能便于重试？
+- 正式 `parse(path, options, ocr=...)` 支持 Markdown 和格式配置。其 `ParsedDocument` 包含有序的 `ParsedBlock` 与结构化的 `Issue`。教学示例以字典和直接异常集中演示路由。 [正式分发函数](../../../src/ingest/parsers/__init__.py#L14) · [数据模型](../../../src/ingest/models.py#L26)
+- 正式 `_process()` 在解析问题和源文件哈希通过核验后调用切片。下一课将保持同一来源定位，规范解析块的正文和元数据。 [正式调用链](../../../src/ingest/pipeline.py#L91) · [第 05 课](05-normalization.md)

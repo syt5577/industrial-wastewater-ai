@@ -3,7 +3,7 @@
 from tutorials.ingestion.examples.lesson_12 import build_record
 
 
-def prepare_release(rows):
+def prepare_release(rows: list[tuple[str, str]]) -> list[dict]:
     prepared = []
     for name, text in rows:
         try:
@@ -13,8 +13,8 @@ def prepare_release(rows):
     return prepared
 
 
-def main():
-    print(prepare_release([("接收.txt", " 核对采样口。 ")]))
+def main() -> None:
+    print(prepare_release([("02-接收.txt", " 核对采样口。 "), ("01-记录.txt", " 保存演练记录。 ")]))
     try:
         prepare_release([("接收.txt", "核对采样口。"), ("空白.txt", "")])
     except ValueError as error:

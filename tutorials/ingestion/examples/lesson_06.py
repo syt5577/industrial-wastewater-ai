@@ -24,12 +24,15 @@ def _sections(text: str) -> list[str]:
     starts = [index for index, line in enumerate(lines) if re.match(r"^#{1,6}[ \t]+\S", line)]
     if not starts:
         return _paragraphs(text)
-    boundaries = sorted({0, *starts, len(lines)})
-    return [
-        section
-        for start, end in zip(boundaries, boundaries[1:])
-        if (section := "".join(lines[start:end]).strip())
-    ]
+    if starts[0] > 0:
+        starts.insert(0, 0)
+    stops = starts[1:] + [len(lines)]
+    sections = []
+    for start, stop in zip(starts, stops):
+        section = "".join(lines[start:stop]).strip()
+        if section:
+            sections.append(section)
+    return sections
 
 
 def chunk_text(text: str, strategy: str = "section", size: int = 80) -> list[str]:

@@ -6,6 +6,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
+DEMO_TEXT = "教学示例：青禾一号厂 COD ≤ 120 mg/L。"
+
+
 def _json_bytes(value: dict) -> bytes:
     options = {"ensure_ascii": False, "sort_keys": True, "allow_nan": False}
     return json.dumps(value, **options).encode("utf-8")
@@ -47,17 +50,21 @@ def write_cache(cache_dir: Path, key: str, payload: dict) -> None:
         staged.replace(cache_dir / f"{key}.json")
 
 
-def demo() -> None:
-    text = "教学示例：青禾一号厂 COD ≤ 120 mg/L。"
-    file_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+def demo_inputs() -> tuple[str, dict]:
+    file_hash = hashlib.sha256(DEMO_TEXT.encode("utf-8")).hexdigest()
     metadata = {"doc_id": "DEMO-01", "source_relpath": "教学规程.txt"}
+    return file_hash, metadata
+
+
+def demo() -> None:
+    file_hash, metadata = demo_inputs()
     with TemporaryDirectory() as directory:
         cache = Path(directory)
         for rules in ("v1", "v1", "v2"):
             key = processing_key(file_hash, metadata, rules)
             cached = read_cache(cache, key)
             if cached is None:
-                write_cache(cache, key, {"page_content": text})
+                write_cache(cache, key, {"page_content": DEMO_TEXT})
                 print(rules, "重新处理")
             else:
                 print(rules, "命中缓存")

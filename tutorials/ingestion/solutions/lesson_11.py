@@ -23,7 +23,7 @@ if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         path = Path(directory) / "规程.txt"
         path.write_bytes(b"\xff")
-        _, issues = read_for_ingestion(path, "DEMO-01")
+        result = read_for_ingestion(path, "DEMO-01")
     logging.basicConfig(format="%(levelname)s %(message)s")
-    log_issues(issues, logging.getLogger(__name__))
-    assert issues[0]["code"] == "READ_FAILED"
+    log_issues(result[1], logging.getLogger(__name__))
+    print(result)

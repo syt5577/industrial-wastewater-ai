@@ -71,12 +71,16 @@ def log_issues(issues: list[dict], logger: logging.Logger) -> None:
         logger.error("%s %s", issue["code"], issue["entity_id"])
 
 
-def demo() -> None:
+def demo_corpus(child_text: str) -> tuple[list[dict], list[dict], list[dict]]:
     doc = {"doc_id": "DEMO-01", "revision_id": "DEMO-01-v1"}
     doc_row = {"metadata": doc}
     parent = {"metadata": {**doc, "parent_id": "P1"}, "page_content": "青禾一号厂示例规程"}
-    child = {"metadata": {**doc, "parent_id": "P1", "chunk_id": "C1"}, "page_content": "   "}
-    issues = validate([doc_row], [parent], [child])
+    child = {"metadata": {**doc, "parent_id": "P1", "chunk_id": "C1"}, "page_content": child_text}
+    return [doc_row], [parent], [child]
+
+
+def demo() -> None:
+    issues = validate(*demo_corpus("   "))
     logging.basicConfig(format="%(levelname)s %(message)s")
     log_issues(issues, logging.getLogger(__name__))
     print("发布检查：" + ("阻止发布" if issues else "通过"))

@@ -1,110 +1,120 @@
-# 第 10 课　处理指纹、缓存与增量处理
+# 第 10 课 · 判断一份文档是否需要重新处理
 
-建议用时 40 分钟，完成第 9 课后开始。本课新增两个概念，即**处理指纹**和**缓存命中**。下一课在缓存和发布之间补上质量检查。
+## 企业问题与本课目标
 
-| 学习等级 | 目标 |
+青禾一号厂定期提交虚构规程。原件未改时，重新解析表格会浪费时间。厂区、来源或切片参数变化时，旧产物又可能需要更新。本课的目标是**为一次文档处理建立可重复的指纹，据此判断能否复用缓存**。
+
+先完成第 09 课，熟悉文件字节的 SHA-256。会用字典、JSON、`Path` 和数据比较即可。本课只用标准库。
+
+- **A级 · 必须掌握**　能判断文件、元数据和规则有哪些变化会触发重跑。
+- **B级 · 理解原理**　能区分原件哈希、处理指纹和产物校验和。
+- **C级 · 了解即可**　知道临时文件和同文件系统替换怎样降低读到半成品的概率，第 13 课会练习发布。
+
+## 输入、字段与预期输出
+
+`demo_inputs()` 使用 UTF-8 对虚构正文 `教学示例：青禾一号厂 COD ≤ 120 mg/L。` 编码，然后得到以下输入。限值仅供编程练习。
+
+| 字段 | 示例值与契约 |
 | --- | --- |
-| 必须独立掌握 | 解释为什么改文件、改业务元数据或改规则都可能触发重跑。独立实现缓存的命中判断。 |
-| 能够理解和修改 | 为处理指纹加入影响结果的配置字段，并定位某个文件反复重跑的原因。 |
-| 仅需了解 | 磁盘上的原子替换和校验和如何降低半成品被误读的风险。第 13 课会继续练习。 |
+| `file_hash` | 正文字节的 SHA-256，64 位十六进制字符串 |
+| `metadata` | `{"doc_id": "DEMO-01", "source_relpath": "教学规程.txt"}`，包含会影响产物的元数据 |
+| `rules_version` | `"v1"`，代表当前解析或切片规则 |
+| `cache_dir` | 本地缓存目录的 `Path` 对象 |
+| `force` | 布尔值，默认 `False`，求得普通预检决策 |
 
-## 1. 企业业务问题
+`processing_key(file_hash, metadata, rules_version)` 返回 64 位十六进制指纹。上表在 `v1` 下的指纹是 `e41c605a93b7e22c923ac40c6bb172287976a9d61ca828a2c863c1ebcd822360`。它既是文件名中的键，也是下面缓存记录中的 `key` 值。
 
-虚构的青禾一号厂每天同步十几份规程。通常只改一份，重跑全量会反复提取相同的表格，还可能重复消耗 OCR 时间。有时原文件未改，系统却把规程从「通用」改成「进水接收」，或改了切片上限。昨天的处理结果能否复用取决于这些变化会不会影响今天的产物。
-
-## 2. 前置知识
-
-复习第 9 课的文件字节 SHA-256、`doc_id` 和 `revision_id`。本课使用 Python 字典、JSON、`Path` 和 `TemporaryDirectory`。示例只需要 Python 标准库。
-
-## 3. 技术原理
-
-处理指纹给「某一份输入按某一套规则得到的产物」做标记。教学版先把文件哈希、会影响产物的元数据和规则版本放进同一个字典，再用固定顺序编码成 UTF-8 JSON，最后计算 SHA-256。字典键顺序调整后仍得到同一指纹。
-
-| 发生的变化 | 判断办法 |
+| 缓存 JSON 字段 | 含义 |
 | --- | --- |
-| 文件字节、元数据和规则均相同 | 用同一个键查缓存，校验通过后复用。 |
-| 文件字节变化 | 文件哈希变化，通常会有新的文档版本和处理指纹。 |
-| 部门、来源路径或切片规则变化 | 文件哈希可以相同，处理指纹仍应变化。 |
-| 发现旧缓存内容损坏 | 视为未命中，再尝试处理。 |
-| 上次解析失败 | 本课流程只写成功缓存，因此下次会再尝试。 |
+| `key` | 本次处理指纹，对应 `<key>.json` |
+| `payload_sha256` | 对产物使用固定 JSON 编码再做 SHA-256，供读取时校验 |
+| `payload` | 已完成的产物字典，例如 `{"page_content": "教学示例：青禾一号厂 COD ≤ 120 mg/L。"}` |
 
-缓存文件使用两个校验尺度。文件名中的处理指纹绑定**输入与规则**，缓存正文内的 `payload_sha256` 检查**保存的产物**。两者作用不同。校验和能发现意外破坏。面对可改写缓存目录的人，还需要文件权限或其他信任机制。
+`read_cache()` 返回完整的 `payload`，未找到或内容校验失败则返回 `None`。独立练习 `cache_action()` 只返回「重新处理」或「复用缓存」。找到当前指纹的有效载荷且 `force=False` 时复用，其余情况重跑。`{}` 可以是有效载荷，判断未命中用 `is None`。
 
-元数据应选会影响入库内容、追溯或适用范围的字段。把本次运行时间写进指纹会让每次都重跑。真实更新期间，记录「扫描时的输入」也有意义，第 11 课会看处理过程中源文件变化的检查。
+## 从最小实现到完整示例
 
-## 4. 最小可运行示例
+1. **观察字典顺序。** 两次录入相同事实时，键的排列顺序可能不同。统一键顺序后，参与哈希的字节保持一致。
 
-从仓库根目录运行示例。示例用临时目录保存缓存，退出后自动清理。 [示例代码](../examples/lesson_10.py)
+   ```python
+   import json
 
-```bash
-python -m tutorials.ingestion.examples.lesson_10
+   first = {"doc_id": "DEMO-01", "source_relpath": "教学规程.txt"}
+   second = {"source_relpath": "教学规程.txt", "doc_id": "DEMO-01"}
+   print(json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True))  # True
+   ```
+
+2. **给输入与规则做指纹。** 对固定 JSON 编码求 SHA-256，原件、相关元数据或规则任一变化，就用新的键查缓存。避免把运行时间放进键，否则每次启动都会生成新指纹。原件哈希回答字节是否变化，处理指纹回答同一产物能否复用。
+3. **保存并重新读取。** `write_cache()` 先写临时文件，关闭后再替换目标；`read_cache()` 复核键和产物校验和。一个命令里运行三轮，一直使用同一个临时目录和同一份输入，第三轮把规则改为 `v2`。 [示例源码](../examples/lesson_10.py)
+
+   ```console
+   python -m tutorials.ingestion.examples.lesson_10
+   ```
+
+   ```text
+   v1 重新处理
+   v1 命中缓存
+   v2 重新处理
+   ```
+
+4. **在同一次会话里破坏缓存。** 上面的命令退出时会清理目录。把下面的代码另存为一段临时实验，在目录存续时写坏缓存，再读取。两次输出依次是 `True` 和 `True`。
+
+   ```python
+   from pathlib import Path
+   from tempfile import TemporaryDirectory
+
+   from tutorials.ingestion.examples.lesson_10 import demo_inputs, processing_key, read_cache, write_cache
+
+   file_hash, metadata = demo_inputs()
+   key = processing_key(file_hash, metadata, "v1")
+   with TemporaryDirectory() as directory:
+       cache = Path(directory)
+       write_cache(cache, key, {"page_content": "演练正文"})
+       print(read_cache(cache, key) == {"page_content": "演练正文"})
+       (cache / f"{key}.json").write_bytes(b"{")
+       print(read_cache(cache, key) is None)
+   ```
+
+## 独立练习
+
+补全 `cache_action(cache_dir, file_hash, metadata, rules_version, *, force=False)`。强制重跑优先，此时直接返回「重新处理」。普通预检先算指纹，再读缓存。文件缺失、内容损坏、规则更新或元数据更新都返回「重新处理」；成功读取，包括读取到 `{}`，则返回「复用缓存」。预检只读，目录和文件内容交给后续处理阶段管理。 [练习模板](../exercises/lesson_10.py)
+
+## 测试与验收
+
+| 测试组 | 怎样观察 | 企业工程理由 |
+| --- | --- | --- |
+| 指纹一致性 | 调换字典键顺序，或分别改文件哈希、元数据、规则。比较所得指纹。 | 识别应该复用和应该重跑的变化。 |
+| 缓存完整性 | 写入空对象，挪用另一键的条目，再写坏正文或 JSON。 | 避免丢失合法空值，防止错用损坏产物。 |
+| 强制和只读预检 | 强制模式拦截缓存读取，比较预检前后的文件列表和字节。 | 让用户可以重跑单份文件，预检也不会改动已验证产物。 |
+
+第一条命令检查你自己的实现。模板未补全会报 `NotImplementedError`，完成后输出 `第 10 课练习通过`。第二条命令用同一组验收案例检查参考实现，并测试缓存读写。 [测试代码](../tests/test_lessons_10_11.py)
+
+```console
+python -m tutorials.ingestion.exercises.lesson_10
+python -m unittest tutorials.ingestion.tests.test_lessons_10_11.IncrementalTests -v
 ```
 
-从空白文件练习时，先写下关键的三行，确认指纹可复现，再补读写。
+完成后再查看参考答案。运行 `python -m tutorials.ingestion.solutions.lesson_10` 会依次输出「重新处理」「复用缓存」「重新处理」。 [参考答案](../solutions/lesson_10.py)
 
-```python
-import hashlib
-import json
+## 综合任务
 
-inputs = {"file_hash": "上一步算出的哈希", "metadata": {"doc_id": "DEMO-01"}, "rules_version": "v1"}
-encoded = json.dumps(inputs, sort_keys=True, ensure_ascii=False).encode("utf-8")
-print(len(hashlib.sha256(encoded).hexdigest()))
-```
+在一次临时实验中缓存两份虚构规程，再只修改其中一份的 `source_relpath`。运行预检后，变更文件应返回「重新处理」，另一份应返回「复用缓存」。记录变更文件的前后指纹，确认它的 `file_hash` 保持相同。最后说明重跑产生相同语料时，发布快照为何仍可能保持相同。 [毕业项目版本演练](../capstone.md)
 
-## 5. 输入、输出与执行结果
+## 常见错误与排查
 
-输入是一段虚构规程「青禾一号厂 COD ≤ 120 mg/L」、它的字节哈希及 `DEMO-01` 的来源元数据。`120 mg/L` 仅供学习。三轮分别使用 `v1`、`v1`、`v2`。输出是本轮决策，首次或改规则时写入缓存，命中时读取同一个键。
+- 相同资料每次都重跑时，检查运行时间、临时路径或不稳定的序列化顺序。
+- 改切片规则仍命中时，检查输入键是否包含生效的规则或配置。
+- 缓存存在却没有命中时，核对键值、JSON 是否完整和载荷校验和。
+- 如果空字典被误判为未命中，将布尔值判断改成检查 `None`。
 
-```text
-v1 重新处理
-v1 命中缓存
-v2 重新处理
-```
+## 面试问题
 
-片段示例输出 `64`，表示 SHA-256 十六进制字符串的长度。
+1. 为什么只用原件 SHA-256 当缓存键，可能错误复用切片？举一个原件没改的例子。
+2. 已配置了处理指纹，为什么还要给缓存载荷做校验？
+3. 修改规则后需要重跑全部受影响文件。怎样判断发布的语料是否真的变化？
 
-## 6. 分步骤动手练习
+## 正式项目对照
 
-1. 在空白文件中实现用 `sort_keys=True` 编码字典的小函数。构造键顺序不同、值相同的两个字典，断言字节完全一致。
-2. 计算同一段规程在 `v1` 与 `v2` 下的处理指纹。打印它们是否相等并说出原因。
-3. 在临时目录用 `<key>.json` 保存一份已成功处理的结果。读回后重新计算正文校验和，比较是否一致。
-4. 手工删除临时目录下的一份缓存，或写入非法 JSON。再次预检，观察它回到待处理状态。
-
-## 7. 需要独立完成的代码任务
-
-实现 `cache_action(cache_dir, file_hash, metadata, rules_version, force=False)`。缓存可用时返回「复用缓存」，其他情况返回「重新处理」。强制重跑优先，无需查缓存。函数只作决策，调用前后的目录内容一致。写好后用空字典作为有效的缓存正文试一次。完成自测后再查参考答案。 [练习文件](../exercises/lesson_10.py) · [参考答案](../solutions/lesson_10.py)
-
-## 8. 常见错误与排查
-
-| 现象 | 排查动作 |
-| --- | --- |
-| 相同数据每次都生成新键 | 检查运行时间、临时路径是否混入指纹，确认字典编码规则固定。 |
-| 改了切片规则仍命中 | 检查规则版本或具体规则参数是否纳入指纹，打印参与计算的字段名。 |
-| 缓存文件在，仍判为未命中 | 检查是否为该键的文件，是否为完整 UTF-8 JSON，正文校验和是否匹配。 |
-| 空字典被误判成未命中 | 用 `result is None` 判断。字典的布尔值会把空对象和未命中混在一起。 |
-| 目录权限错误直接中断示例 | 检查测试目录的读写权限，区分「缓存不存在」与「存储不可访问」。 |
-
-## 9. 验收标准
-
-- 三次运行决策依次为「重新处理」「命中缓存」「重新处理」。
-- 相同输入和规则生成相同键，任一关键输入变化时键变化。
-- 破坏缓存内容、把别的键的缓存放到当前键的路径后，读取结果均为 `None`。
-- 独立任务支持普通命中、未命中和强制重跑。预检过程只读取文件。
-- 用两句话向同伴区分文件哈希、处理指纹与产物校验和。
-
-## 10. 正式项目文件、函数及设计
-
-以下链接固定到课程审查点 `725263a`，方便核对已经实现的行为。
-
-- `src/ingest/normalize.py` 的 `normalize_source()` 把 `file_hash`、`doc_id`、来源路径和审批状态等写到标准元数据，供后续处理指纹使用。 [normalize_source](https://github.com/syt5577/industrial-wastewater-ai/blob/725263affa894aa5f8a3d3541324bae423e2a474/src/ingest/normalize.py#L33-L77)
-- `src/ingest/pipeline.py` 的 `_parser_profile()`、`_processing_key()` 纳入管道版本、该文件的解析配置、解析库版本、PDF OCR 配置、切片配置和旧编号映射。文件哈希来自规范化后的 `source.metadata`。 [正式处理指纹](https://github.com/syt5577/industrial-wastewater-ai/blob/725263affa894aa5f8a3d3541324bae423e2a474/src/ingest/pipeline.py#L60-L81)
-- `src/ingest/publish.py` 的 `read_cached()`、`write_cached()` 检查产物校验和与 `document`、`parents`、`children`、`issues` 键。正式缓存使用共享的 JSON 写入过程，包含落盘与替换重试。 [缓存读写](https://github.com/syt5577/industrial-wastewater-ai/blob/725263affa894aa5f8a3d3541324bae423e2a474/src/ingest/publish.py#L182-L197) · [原子写入细节](https://github.com/syt5577/industrial-wastewater-ai/blob/725263affa894aa5f8a3d3541324bae423e2a474/src/ingest/publish.py#L51-L77)
-- `src/ingest/pipeline.py` 的 `_handle_source()` 在授权和有效期检查后选择处理或复用。预检产生 `skip` 或 `process`，正式运行产生 `skipped` 或 `processed`。强制重跑跳过缓存。该机制复用文档处理结果，向量索引缓存另由检索层处理。 [增量处理](https://github.com/syt5577/industrial-wastewater-ai/blob/725263affa894aa5f8a3d3541324bae423e2a474/src/ingest/pipeline.py#L151-L193)
-
-教学示例用一个显式规则版本说明输入依赖，缓存正文可以是任意 JSON 对象。正式代码要求完整的文档处理结果，并将授权、审核和实际配置纳入适用范围。
-
-## 11. 面试问题
-
-1. 为什么只用文件的修改时间或 SHA-256 仍不足以安全复用切片结果？请分别给出一个例子。
-2. 如何设计缓存键，让同一个结果在字典键顺序变化时依然可以复用？
-3. 如果文本解析规则升级，如何只重跑受影响的产物，并判断最终知识库版本是否真的变化？
+- `normalize_source()` 把 `file_hash`、来源、审批状态等写入元数据。`_parser_profile()` 与 `_processing_key()` 汇入管道版本、解析配置及解析库版本、PDF OCR 配置、切片配置和旧编号映射。教学版把规则简化为一个明确更新的版本串。 [normalize.py](../../../src/ingest/normalize.py#L33) · [pipeline.py](../../../src/ingest/pipeline.py#L60)
+- `read_cached()` 检查载荷校验和和 `document`、`parents`、`children`、`issues` 键。正式写入过程还包含落盘与替换重试，`_handle_source()` 在授权和有效期检查后选择复用、处理或强制重跑。 [publish.py](../../../src/ingest/publish.py#L182) · [pipeline.py](../../../src/ingest/pipeline.py#L151)
+- 教学毕业项目在 `build()` 内直接复用本课三个接口。缓存未命中时先做单文件校验，再写成功缓存。下一课练习如何判断结果是否合格。 [capstone.py](../capstone.py#L106) · [第 11 课](11-quality.md)

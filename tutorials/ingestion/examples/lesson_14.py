@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -9,7 +10,9 @@ from tempfile import TemporaryDirectory
 from .lesson_13 import demo_rows, publish_snapshot, read_snapshot
 
 
-def rrf_rank(rankings: list[list[str]], weights: tuple[float, ...], *, k: int = 60):
+def rrf_rank(
+    rankings: list[list[str]], weights: tuple[float, ...], *, k: int = 60
+) -> list[tuple[str, float]]:
     """融合各路排名；同一子块在一路排名中只贡献一次得分。"""
     if k <= 0 or len(rankings) != len(weights):
         raise ValueError("RRF 需要正数 k 和每路列表各一个权重")
@@ -31,13 +34,16 @@ def _bigrams(text: str) -> set[str]:
     return {letters[position:position + 2] for position in range(len(letters) - 1)}
 
 
-def _overlap_rank(records: list[dict], query: str, features) -> list[str]:
+def _overlap_rank(
+    records: list[dict], query: str, features: Callable[[str], set[str]]
+) -> list[str]:
     query_features = features(query)
     scored = [
         (record["metadata"]["chunk_id"], len(query_features & features(record["page_content"])))
         for record in records
     ]
-    return [chunk_id for chunk_id, score in sorted(scored, key=lambda item: (-item[1], item[0])) if score]
+    ordered = sorted(scored, key=lambda item: (-item[1], item[0]))
+    return [chunk_id for chunk_id, score in ordered if score > 0]
 
 
 def search_current(root: Path, query: str, limit: int = 3) -> list[dict]:

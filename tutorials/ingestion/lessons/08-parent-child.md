@@ -1,75 +1,132 @@
-# 第 08 课　用父子块补全检索上下文
+# 第 08 课 · 命中子块后补全父块上下文
 
-## 企业问题
+## 企业问题与本课目标
 
-现场询问“青禾一号厂的教学水样超限后怎么办”，可能先匹配到处置段落。该段用“超限”指代同一章节前文中的 `COD ≤ 120 mg/L`。保留章节父块，可以在命中子块后补足这层关系，并让回答继续引用命中的子块。
+询问青禾一号厂的教学水样超限后怎么办时，「结果超限时先复核采样记录」可能先被命中。这段里的「超限」指向上文的 `COD ≤ 120 mg/L`。**本课要通过子块的 `parent_id` 找回完整语境，并保留命中的 `chunk_id` 作为引用。** 厂名、限值与流程均为虚构。
 
-## 前置
+前置知识是字典、列表和集合，能使用第 06 课的段落切分与第 07 课的表格行组。 [文字切片](06-chunking.md) · [表格切片](07-tables.md)
 
-会在 [第 06 课](06-chunking.md) 中按段落切片，也理解 [第 07 课](07-tables.md) 中表格行组作为子块的原则。能读取 `{"page_content": ..., "metadata": {...}}` 字典。所有命令从仓库根目录执行。
+- **A级 · 必须掌握**　能构造父子记录，按 ID 查找所属父块，并在补充上下文时保留子块引用。
+- **B级 · 理解原理**　会按父块 ID 去重，能说明累计字符预算、命中顺序和缺失父块如何影响结果。
+- **C级 · 了解即可**　知道项目会校验快照中的父子关联，也会用确定性摘要生成 ID。内容版本在下一课细讲。
 
-## 技术原理
+## 输入、字段与预期输出
 
-- **必须掌握**　父块存一段语义范围较大的上下文，子块存小而明确的检索单元。父块有 `parent_id`，子块有 `chunk_id` 及指向所属父块的 `parent_id`。
-- **必须掌握**　用子块做检索。召回后按 `parent_id` 补充父块，保留命中子块的 ID 作为引用。两个命中同属一父时，父块合并为一次补充。
-- **会修改代码**　用字典按 `parent_id` 查父块，用集合去重，按既定预算决定添加哪些父块。示例按字符数量计费，真实模型的 token 用量另行约束。
-- **了解即可**　本文使用确定性的 ID。下一课解释如何把原始文件的哈希与内容版本纳入身份模型。
-
-## 最小示例
-
-[lesson_08.py](../examples/lesson_08.py) 的 `make_parent_child(doc_id, revision_id, text)` 接收一段章节内容，按空行生成子块。同一份输入重跑，父子 ID 保持一致。可选参数 `source_file` 和 `source_anchor` 保存文件和结构来源，`child_texts` 可接收已按业务边界切好的文本。
-
-```bash
-python -m tutorials.ingestion.examples.lesson_08
-```
-
-## 输入、输出和运行结果
-
-输入是两段虚构说明。第一段写出常规接收的 COD 限值，第二段描述超限后的复核。输出为一个父块和两个子块。父子块均有 `page_content`、`metadata`，两个子块共享 `parent_id`，各自具有不同的 `chunk_id`。
+`make_parent_child()` 接收业务身份 `D_QH01`、教学版本 `D_QH01@demo` 和 `source_file="青禾教学手册.md"`。正文就是下面两段，中间有一个空行。
 
 ```text
-父块：1，子块：2
-子块引用同一父块：True
-找到第二段后查父块，可看到限值：True
+青禾一号厂教学接收规则
+COD ≤ 120 mg/L，适用于常规接收。
+
+结果超限时先复核采样记录，复核完成后按教学流程登记。
 ```
 
-## 分步骤练习
+返回一个父块和两个子块，记录均含 `page_content` 与 `metadata`。父块正文为整段章节，第二个子块正文仅为超限处置句。第二个子块的完整形状如下。父块具有相同的 `doc_id`、`revision_id`、`parent_id`、`source_file`、`source_anchor` 和 `content_type`，子块另有 `chunk_id` 和 `paragraph_index`。
 
-1. 先在 REPL 调用 `make_parent_child()`。打印父块的 `parent_id` 和两个子块的 `chunk_id`。
-2. 用 `{parent_id: parent}` 建字典，把第二个子块当成唯一命中。按其 `parent_id` 查出父块。
-3. 打印第二个子块与父块各自的文本。确认哪条信息靠父块补充，哪个 ID 仍应在回复中引用。
-4. 把两个子块都当成命中，观察两条命中共同指向的 `parent_id`。设计一个集合记录已添加的父块。
+```json
+{
+  "page_content": "结果超限时先复核采样记录，复核完成后按教学流程登记。",
+  "metadata": {
+    "doc_id": "D_QH01",
+    "revision_id": "D_QH01@demo",
+    "parent_id": "P_8c7966818cc1b356b980d496",
+    "source_file": "青禾教学手册.md",
+    "source_anchor": "",
+    "content_type": "text",
+    "chunk_id": "C_d0830b37c682d575d3f1124b",
+    "paragraph_index": 2
+  }
+}
+```
 
-## 独立代码任务
+独立练习直接接收已经命中的子块 `hits`，每块仍使用上述双层结构，读取 `metadata.chunk_id` 和 `metadata.parent_id`。`parents` 是从 `parent_id` 到完整父块字典的映射，每个父块的 `metadata` 携带对应 ID。用以下五个命中与三个父块练习，`max_parent_chars=7`。
 
-完成 [练习](../exercises/lesson_08.py) 的 `expand_context()`。按命中顺序保留所有 `chunk_id`，按 `parent_id` 添加父块。一个父块最多添加一次，父块不存在时仍保留子块引用。`max_parent_chars` 限制累计补充的父块文本长度。返回包含 `child_ids`、`parent_ids`、`parent_texts` 的字典。
+| 命中顺序 | `chunk_id` | `parent_id` | 子块正文 | 查到的父块正文 |
+| --- | --- | --- | --- | --- |
+| 1 | C01 | P01 | 常规接收 | 限值与处置 |
+| 2 | C02 | P01 | 超限复核 | 限值与处置 |
+| 3 | C03 | P02 | 水样流程 | 水样流程说明 |
+| 4 | C04 | P03 | 复核记录 | 复核 |
+| 5 | C05 | P99 | 旧版记录 | 缺失 |
 
-```bash
+```json
+{
+  "child_ids": ["C01", "C02", "C03", "C04", "C05"],
+  "parent_ids": ["P01", "P03"],
+  "parent_texts": ["限值与处置", "复核"]
+}
+```
+
+## 从最小实现到完整示例
+
+1. 先给一个父块建索引。用命中子块的 `parent_id` 查正文，以该子块的 `chunk_id` 引用。
+
+   ```python
+   parents = {"P01": {"page_content": "限值与处置"}}
+   hit = {"metadata": {"chunk_id": "C02", "parent_id": "P01"}}
+   source = hit["metadata"]
+   print(source["chunk_id"], parents[source["parent_id"]]["page_content"])
+   ```
+
+2. 运行完整示例。`make_parent_child()` 默认按空行分段，保留一份整章父块。它也接受 `child_texts`，这样第 07 课已切好的表格行组可以直接做子块。若原文有重复章节，可传入不同 `source_anchor` 区分位置。
+
+   ```console
+   python -m tutorials.ingestion.examples.lesson_08
+   ```
+
+   ```text
+   父块：1，子块：2
+   命中子块：结果超限时先复核采样记录，复核完成后按教学流程登记。
+   命中子块本身包含限值：False
+   按 parent_id 查到的父块包含限值：True
+   ```
+
+   从 `matched_child` 跟到 `parent_index`，确认打印的是查到的父块。回答中的引用仍是命中子块，不随上下文扩展而改写。 [示例源码](../examples/lesson_08.py)
+
+## 独立练习
+
+补全 `expand_context(hits, parents, *, max_parent_chars)`。沿命中顺序收集所有子块 ID，再考虑是否补充其父块。记录 `seen` 与累计 `used`。同一父块只加入一次，加入前检查 `used + len(text) <= max_parent_chars`。遇到父块重复、缺失或过长时继续查看下一条命中。最后返回前面列出的三个列表。 [练习模板](../exercises/lesson_08.py)
+
+用表格手算一次。P01 有 5 字，加入后剩 2 字。下一条是同一父块，跳过。P02 有 6 字，超预算。P03 有 2 字，恰好可用完预算。P99 缺失，C05 仍保留。预算为 0 时仍返回所有子块引用，负预算抛出 `ValueError`。
+
+## 测试与验收
+
+| 测试组 | 检查结果 | 企业工程理由 |
+| --- | --- | --- |
+| 确定性与外键 | 重跑得到同样 ID，每个子块能用父块 ID 查到整章，空正文抛错。 | 索引结果需要回到同一次发布的来源。 |
+| 顺序与去重 | 保留 C01 到 C05，P01 只加一次。 | 证据引用保持独立，共用上下文控制输入大小。 |
+| 累计预算与缺失 | 预算 7 时跳过 P02 并加入 P03，缺失 P99 时保留 C05。 | 一条太长或无法加载的上下文不应遮住后续可用证据。 |
+
+第一条用讲义中的输入检查学员补写的函数，完成后打印 `第 08 课练习通过`。第二条用同一组断言检查参考解答，并运行三个课的回归测试。 [本课测试](../tests/test_lessons_07_09.py)
+
+```console
 python -m tutorials.ingestion.exercises.lesson_08
+python -m unittest tutorials.ingestion.tests.test_lessons_07_09 -v
 ```
 
-完成后应输出 `保留子块引用：2，补充父块：1`。将预算改为 0，再确认两条子块引用仍在。 [参考实现](../solutions/lesson_08.py)
+参考程序以本课正文的两段为命中，打印 `保留子块引用：2，补充父块：1`。 [参考答案](../solutions/lesson_08.py)
+
+## 综合任务
+
+用第 07 课独立练习的主案例 `rows_per_chunk=1`、`keep_with_previous={3}` 产出两个表格块。将它们的 `page_content` 传给 `child_texts`，父块正文用 `render_table_chunk(SAMPLE_TABLE, 0, 3)["page_content"]`。为父块设置 `source_anchor="接收标准!A1:E5"`。只选第二个子块作为模拟命中，用它的 `parent_id` 找回整表。
+
+打印 `子块数：2` 和 `补充标题：青禾一号厂来水限值（教学）`，断言第二个子块有第 4 行的「记录 | — | 归档 | — | 复核后」，父块还有完整 COD 限值行。再给同正文的副本设置另一处 `source_anchor`，确认它会产生不同的父块 ID。
 
 ## 常见错误与排查
 
-| 现象 | 排查 |
-| --- | --- |
-| 命中子块后找不到父块 | 核对 `metadata.parent_id`、父块索引的键和它们所在的语料快照。 |
-| 同一章节出现两次 | 加入父块后更新 `seen`，后续命中复用其上下文。 |
-| 上下文超出预算 | 在加入前检查已用预算与当前父块长度，把父块标题等前缀也计入正式预算。 |
+- 子块查不到父块时，检查两个记录中的 `parent_id` 和用来建字典的键。
+- 父块重复时，确认加入成功后更新 `seen`。预算不足时可继续处理下一条命中。
+- 只输出父块 ID 时，核对引用契约。答案需要能追溯到真正命中的子块。
+- 预算结果与项目不同，核对收费文本。练习只按父块正文的字符计数，正式上下文预算还算上补充来源前缀。
 
-## 验收
+## 面试问题
 
-- 同一输入重跑得到同样的父子 ID。不同源位置上的重复章节可用不同 `source_anchor` 区分。
-- 每个子块能通过 `parent_id` 找到父块。文本为空时能给出清晰异常。
-- 同一父块最多补充一次。预算为 0 或父块缺失时仍保留子块引用。
+1. 为什么检索粒度和生成时的参考上下文粒度可以不同？分别说明对召回与上下文预算的影响。
+2. 两个高排名子块属于同一父块时，怎样同时保留两条证据并控制上下文大小？
+3. 旧索引中的子块关联新快照中的父块失败，应按什么顺序检查索引版本、快照与外键？
 
 ## 正式项目对照
 
-教学程序使用空行切段并手动模拟检索结果。正式 `make_chunks()` 使用解析后的章节、操作单元和表格行组，保留定位与父子关联。`load_ingestion_snapshot()` 加载经过校验的子块，并为上下文扩展提供父块文本。`build_context()` 对查询命中的父块补充去重并限制字符预算。 [父子切片](../../../src/ingest/chunking.py#L281) · [快照加载](../../../src/loader.py#L137) · [上下文补全](../../../src/rag.py#L10)
-
-## 面试题
-
-1. RAG 为什么在召回前后分别使用不同粒度的文本？结合 BM25 匹配、向量主题稀释和 LLM 的上下文预算回答。
-2. 两个高排名子块属于同一父块时，如何做到保留两条引用又控制预算？写出顺序、去重键和截断条件。
-3. 旧索引中的子块指向新快照中不存在的父块，你会先检查哪项约束？从快照固定、外键校验和故障回退分析。
+- 项目中的 `make_chunks()` 给章节、操作单元和表格行组生成父子记录，并保留原文坐标。发布前的 `validate_corpus()` 检查父子记录是否属于同一文档修订。 [chunking.py · make_chunks](../../../src/ingest/chunking.py#L281) · [validate.py · validate_corpus](../../../src/ingest/validate.py#L43)
+- `load_ingestion_snapshot()` 读取同一快照的子块和父块文本，`build_context()` 保留子块引用，附加预算内的父块。正式逻辑按已渲染内容去重，练习按父块 ID 去重便于观察。 [loader.py · load_ingestion_snapshot](../../../src/loader.py#L137) · [rag.py · build_context](../../../src/rag.py#L10)
+- 示例版本 `D_QH01@demo` 是教学占位值。下一课用原件字节摘要构造真正的 `revision_id`。 [第 09 课](09-identity.md)

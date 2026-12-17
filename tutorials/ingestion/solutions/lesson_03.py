@@ -2,9 +2,14 @@
 
 import json
 
+from tutorials.ingestion.examples.lesson_03 import demo_table_block
+
 
 def rows_by_header(block: dict) -> list[dict]:
     rows = block["rows"]
+    addresses = block["cell_addresses"]
+    if len(rows) != len(addresses):
+        raise ValueError("值矩阵和地址矩阵的行数必须相同")
     if not rows:
         return []
     headers = rows[0]
@@ -12,20 +17,20 @@ def rows_by_header(block: dict) -> list[dict]:
         raise ValueError("表头必须是非空字符串")
     if len(set(headers)) != len(headers):
         raise ValueError("表头不能重复")
+    width = len(headers)
+    if any(len(row) != width for row in rows) or any(len(row) != width for row in addresses):
+        raise ValueError("每行的值和地址数量必须与表头相同")
 
     records = []
-    for row, addresses in zip(rows[1:], block["cell_addresses"][1:], strict=True):
-        cells = {header: {"value": value, "address": address}
-                 for header, value, address in zip(headers, row, addresses, strict=True)}
-        if any(value is not None for value in row):
-            records.append({"sheet": block["source"]["sheet"], "cells": cells})
+    for row, coordinates in zip(rows[1:], addresses[1:]):
+        if all(value is None for value in row):
+            continue
+        cells = {}
+        for header, value, address in zip(headers, row, coordinates):
+            cells[header] = {"value": value, "address": address}
+        records.append({"sheet": block["source"]["sheet"], "cells": cells})
     return records
 
 
 if __name__ == "__main__":
-    block = {
-        "rows": [["指标", "限值", "单位"], ["COD", "≤ 120", "mg/L"]],
-        "cell_addresses": [["A1", "B1", "C1"], ["A2", "B2", "C2"]],
-        "source": {"sheet": "限值", "range": "A1:C2"},
-    }
-    print(json.dumps(rows_by_header(block), ensure_ascii=False, indent=2))
+    print(json.dumps(rows_by_header(demo_table_block()), ensure_ascii=False, indent=2))

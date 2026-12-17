@@ -58,6 +58,10 @@ def make_parent_child(
 
 if __name__ == "__main__":
     parent, children = make_parent_child("D_QH01", "D_QH01@demo", PASSAGE, source_file="青禾教学手册.md")
+    parent_index = {parent["metadata"]["parent_id"]: parent}
+    matched_child = children[1]
+    context = parent_index[matched_child["metadata"]["parent_id"]]
     print(f"父块：1，子块：{len(children)}")
-    print(f"子块引用同一父块：{all(row['metadata']['parent_id'] == parent['metadata']['parent_id'] for row in children)}")
-    print(f"找到第二段后查父块，可看到限值：{'≤ 120 mg/L' in parent['page_content']}")
+    print(f"命中子块：{matched_child['page_content']}")
+    print(f"命中子块本身包含限值：{'≤ 120 mg/L' in matched_child['page_content']}")
+    print(f"按 parent_id 查到的父块包含限值：{'≤ 120 mg/L' in context['page_content']}")

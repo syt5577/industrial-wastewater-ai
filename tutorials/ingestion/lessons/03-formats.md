@@ -1,84 +1,178 @@
-# 第 03 课 · 解析 TXT、DOCX、PDF、XLSX
+# 第 03 课 · 解析不同格式并保留可回查的位置
 
-**学习层级**　必须独立掌握格式分发、文本段落和位置字段。能够理解和修改 Word 标题、PDF 页码及 Excel 单元格提取。仅需了解 OCR 复核和复杂版面处理。
+## 企业问题与本课目标
 
-## 企业问题
+一条模拟进水限值可能来自 TXT 制度、Word 表格、PDF 正文或 Excel 工艺表。读者需要同时核对指标、比较符号、单位和原文位置。**本课把这些文件解析成带位置的块，并能把一行 Excel 数据还原到原工作表的具体单元格。** 使用青禾一号厂的虚构资料。 [第 02 课](02-scan.md)
 
-同一个模拟进水限值可能出现在文本制度、Word 表格、PDF 正文和 Excel 工艺表中。业务需要在检索命中后找回原页、原段或原单元格，并同时核对指标、比较符号、单位和适用点位。本课沿用青禾一号厂虚构资料。 [第 02 课](02-scan.md)
+前置知识是文件读取、列表索引、`enumerate(start=1)` 和 `with`。TXT 和独立练习只用标准库。DOCX、PDF、XLSX 示例使用仓库已有的固定版本依赖。
 
-## 前置知识
+- **A级 · 必须掌握**　说清 `kind`、`text`、`source` 的分工，能按下标将表头、字段值和坐标对齐。
+- **B级 · 理解原理**　能说明 TXT 行号、Word 块号、PDF 页码和 Excel 单元格位置各如何回查。
+- **C级 · 了解即可**　了解生产项目如何记录 OCR 复核、合并单元格和 Excel 公式缓存。
 
-会读取文件，能理解列表、字典、`enumerate(start=1)` 和 `with`。TXT 示例只用标准库。运行 Word、PDF、Excel 示例前，从仓库根目录安装项目已有的固定版本依赖。
+## 输入、字段与预期输出
 
-```bash
-python -m pip install -r requirements-ingestion.txt
+解析器接收一份原件的 `Path`，返回依原文顺序排列的块列表。各块都有 `kind`、`text`、`source`。下表给出同一模拟限值在各格式中的输入位置。
+
+| 输入文件 | 原件里的证据位置 | 解析结果 |
+| --- | --- | --- |
+| `acceptance_demo.txt` | 第 4–5 行 | `text` 块和起止行号 |
+| `acceptance_demo.docx` | 正文块 3 的第 1 个表格 | `table` 块、二维 `rows` 和标题路径 |
+| `acceptance_demo.pdf` | 第 1 页为原生文本，第 2 页留空 | `text` 和 `needs_review` 各一块，均记录 1 基页码 |
+| `acceptance_demo.xlsx` | 「限值」工作表的 `A1:C2` | `table` 块及平行的 `rows` 和 `cell_addresses` |
+
+下面是这些原件里的完整代表块。PDF 使用内置西文字体，样例原文采用 `<=`。
+
+```json
+{
+  "kind": "text",
+  "text": "适用点位：模拟进水取样点。\nCOD ≤ 120 mg/L。",
+  "source": {"line_start": 4, "line_end": 5}
+}
 ```
 
-## 技术原理
-
-解析器从文件提取有序块。教学块共有 `kind`、`text`、`source` 三个字段，并按格式补充结构。保留坐标后，后续切片可以把来源带到检索引用中。
-
-| 格式 | 教学提取方式 | 位置和结构 | 核对重点 |
-|---|---|---|---|
-| TXT | `Path.read_text()`，按空行分段 | `line_start`、`line_end` 含首尾行 | 编码、空行、标点 |
-| DOCX | `python-docx` 按正文顺序遍历段落与表格 | `block`、`table`、标题路径及二维 `rows` | 标题样式、表格与备注顺序。Word 的页码随版面设置变化 |
-| PDF | `pdfplumber` 逐页读取原生文本 | `page` 从 1 开始 | 无文字层或多栏顺序问题需要复核，OCR 结果需要对照原图 |
-| XLSX | `openpyxl` 只读打开可见工作表 | `sheet`、`range`、`rows` 与二维 `cell_addresses` | 表头、公式、空值和单元格地址。简例每张 Sheet 按一个连续矩形处理 |
-
-## 最小示例
-
-先运行纯文本版本。可选的合成资料生成器不会覆盖已有练习文件。重复生成时换一个目录。
-
-```bash
-python -m tutorials.ingestion.examples.lesson_03
-python -m tutorials.ingestion.fixtures.build_sources ingestion_demo_input --formats txt docx pdf xlsx
-python -m tutorials.ingestion.examples.lesson_03 ingestion_demo_input/acceptance_demo.docx
-python -m tutorials.ingestion.examples.lesson_03 ingestion_demo_input/acceptance_demo.pdf
-python -m tutorials.ingestion.examples.lesson_03 ingestion_demo_input/acceptance_demo.xlsx
+```json
+{
+  "kind": "table",
+  "text": "指标 | 限值 | 单位\nCOD | ≤ 120 | mg/L",
+  "rows": [["指标", "限值", "单位"], ["COD", "≤ 120", "mg/L"]],
+  "source": {"block": 3, "table": 1},
+  "heading_path": ["青禾一号厂模拟进水限值"]
+}
 ```
 
-示例用文件后缀找到解析函数，各函数共用列表输出。跨格式提取完成后再执行清洗和切片。 [解析示例](../examples/lesson_03.py) · [虚构资料生成器](../fixtures/build_sources.py)
+```json
+[
+  {"kind": "text", "text": "DEMO ONLY - COD <= 120 mg/L", "source": {"page": 1}},
+  {"kind": "needs_review", "text": "", "source": {"page": 2}}
+]
+```
 
-## 输入/输出与结果
+```json
+{
+  "kind": "table",
+  "text": "指标 | 限值 | 单位\nCOD | ≤ 120 | mg/L",
+  "rows": [["指标", "限值", "单位"], ["COD", "≤ 120", "mg/L"]],
+  "cell_addresses": [["A1", "B1", "C1"], ["A2", "B2", "C2"]],
+  "source": {"sheet": "限值", "range": "A1:C2"}
+}
+```
 
-- TXT 默认样例输出三个块。含 `COD ≤ 120 mg/L` 的块从原件第 4 行到第 5 行。
-- DOCX 输出标题、说明、表格和备注。表格的位置为 `{"block": 3, "table": 1}`，数据行是 `["COD", "≤ 120", "mg/L"]`。
-- PDF 第 1 页含 `DEMO ONLY - COD <= 120 mg/L`。样例用内置西文字体，以 ASCII `<=` 表达其虚构限值。第 2 页是故意留空的示例页，输出 `needs_review`。它演示先记录空白页再判断原因。生成只有文字页的 PDF 时增加 `--single-page-pdf`。
-- XLSX 输出 `source={"sheet": "限值", "range": "A1:C2"}`。值 `≤ 120` 位于 `B2`，单位 `mg/L` 位于 `C2`。
+独立练习使用 `demo_table_block()`。它沿用最后一种块的完整结构，在同一张模拟工作表的内存记录中添加零值和空值，便于只用标准库练习。输入如下，JSON 的 `null` 在 Python 中是 `None`。
 
-## 分步骤练习
+```json
+{
+  "kind": "table",
+  "text": "指标 | 限值 | 单位\nCOD | ≤ 120 | mg/L\n异常次数 | 0 | \n |  | ",
+  "rows": [["指标", "限值", "单位"], ["COD", "≤ 120", "mg/L"], ["异常次数", 0, null], [null, null, null]],
+  "cell_addresses": [["A1", "B1", "C1"], ["A2", "B2", "C2"], ["A3", "B3", "C3"], ["A4", "B4", "C4"]],
+  "source": {"sheet": "限值", "range": "A1:C4"}
+}
+```
 
-1. 给 TXT 临时副本的前两段之间增加一个空行。重跑后观察第二段定位从第 4 行移动到第 5 行，正文保持相同。
-2. 查看 DOCX 输出，区分 `block` 和 `table` 两种计数。观察表格处于标题和备注之间。
-3. 用 `--single-page-pdf` 生成另一份 PDF，与两页版比较 `kind`、页码和页数。说明缺少可读文字时为什么需要人工复核。
-4. 把 XLSX 输出的 `cell_addresses` 和 `rows` 逐格对齐，确认 `B2` 的值和 `C2` 的单位。试着在练习副本中置空一个数据格，检查 `None` 和 `0` 是否能区分。
+练习输出用列名索引每个字段。每条记录的 `sheet` 是工作表名，`cells` 里的 `value` 与 `address` 源自同一格。完整预期如下。
 
-## 独立代码任务
+```json
+[
+  {
+    "sheet": "限值",
+    "cells": {
+      "指标": {"value": "COD", "address": "A2"},
+      "限值": {"value": "≤ 120", "address": "B2"},
+      "单位": {"value": "mg/L", "address": "C2"}
+    }
+  },
+  {
+    "sheet": "限值",
+    "cells": {
+      "指标": {"value": "异常次数", "address": "A3"},
+      "限值": {"value": 0, "address": "B3"},
+      "单位": {"value": null, "address": "C3"}
+    }
+  }
+]
+```
 
-实现 `rows_by_header(block)`。输入是示例 `parse_xlsx()` 产出的一个表格块，首行是单层列名。逐行返回 `{"sheet": ..., "cells": {列名: {"value": ..., "address": ...}}}`。拒绝空白或重复列名，跳过整行均为 `None` 的行，其他空单元格保持 `None`，列和值的数量不一致时报告错误。 [练习模板](../exercises/lesson_03.py) · [参考解答](../solutions/lesson_03.py)
+## 从最小实现到完整示例
+
+1. **用 TXT 看正文如何带上位置。** 文件读入后按行编号，从 1 开始。空行遇到已积累的正文时，将当前块写入列表。第 6 行触发写入了第 4–5 行的段落。末尾追加一个用于触发写入的空字符串，让最后一段在没有空行时也能被收录。运行命令后找到上面的 TXT 块。
+
+   ```console
+   python -m tutorials.ingestion.examples.lesson_03
+   ```
+
+2. **将每种坐标与原件对照。** 先生成一套合成文件。DOCX 的 `iter_inner_content()` 保持段落、表格和备注的相对顺序，`block` 和 `table` 分别计数。PDF 的页码从 1 开始，空白示例页会得到 `needs_review`，供读者核对为什么缺少可读文字。Excel 示例把有内容的工作表范围读成二维矩阵。将输出中的 `sheet` 与 `range` 对照原表。
+
+   ```console
+   python -m pip install -r requirements-ingestion.txt
+   python -m tutorials.ingestion.fixtures.build_sources ingestion_demo_input --formats txt docx pdf xlsx
+   python -m tutorials.ingestion.examples.lesson_03 ingestion_demo_input/acceptance_demo.docx
+   python -m tutorials.ingestion.examples.lesson_03 ingestion_demo_input/acceptance_demo.pdf
+   python -m tutorials.ingestion.examples.lesson_03 ingestion_demo_input/acceptance_demo.xlsx
+   ```
+
+   再生成一遍时使用新的目录。要生成只有正文的一页 PDF，可加 `--single-page-pdf`。
+
+3. **手推 Excel 的一格。** 坐标 `B2` 指原表第 2 行第 B 列。两张 Python 列表从零开始，所以这个格在两张矩阵里的下标都是 `[1][1]`。列名来自表头行，列下标仍然是 1。运行下列片段可以核对这个中间结果。
+
+   ```python
+   from tutorials.ingestion.examples.lesson_03 import demo_table_block
+
+   block = demo_table_block()
+   rows = block["rows"]
+   addresses = block["cell_addresses"]
+   name = rows[0][1]
+   field = {"value": rows[1][1], "address": addresses[1][1]}
+   print(name, field)  # 限值 {'value': '≤ 120', 'address': 'B2'}
+   ```
+
+4. **把一格推广到一行。** 三个列下标分别对应 `A2`、`B2` 和 `C2`。先核对矩阵的行数与列宽，再用下标循环或 `zip()` 逐列读取。普通 `zip()` 会在较短的一组结束时停止，因此先行检查可以暴露少格。判断空行时逐格检查 `value is None`。数字 `0` 在布尔判断中为假，但它仍是原样保留的有效值。 [示例源码](../examples/lesson_03.py) · [合成文件生成器](../fixtures/build_sources.py)
+
+## 独立练习
+
+完成 `rows_by_header(block)`。输入形状与上面的 `demo_table_block()` 相同。先比较 `rows` 和 `cell_addresses` 的行数。两个矩阵都为空时返回 `[]`。第一行是单层表头，列名必须是非空白字符串且互不重复。两张矩阵的每一行都应和表头同宽，重复或空白表头及形状不符都抛出 `ValueError`。
+
+从第 2 行开始，按列名索引该行的值和地址，保留 `source.sheet`。保留行序、数值零和部分空格的 `None`。整行所有值均为 `None` 时跳过。返回上面的格式并保留原输入块。 [练习模板](../exercises/lesson_03.py)
+
+## 测试与验收
+
+| 测试 | 核对内容 | 工程理由 |
+| --- | --- | --- |
+| 四种格式定位 | TXT 的第 4–5 行、Word 的第 3 块、PDF 的第 1–2 页、Excel 的 `B2` 均可回查 | 坐标使人工核对能够落到原文的准确位置。 |
+| 值与坐标逐格对齐 | 比较两条完整输出，核对 `0`、部分 `None` 和全空行 | 表格中的零、缺失值和占位行有不同业务含义。 |
+| 坏表头与矩阵形状 | 重复、空白和非字符串列名触发错误。行数不足或列宽变化也应触发错误 | 可防止字典键覆盖或行列错配。 |
+| 空表与输入保护 | 空矩阵返回空列表，转换前后输入块内容一致 | 原解析块仍可供后续查证或重跑。 |
+
+第一条命令验证你自己的函数。尚未完成时会提示 `请完成 rows_by_header`，完成后应打印 `第 03 课练习通过`。第二条命令用同一套检查验证参考实现，同时验证解析示例。可选解析依赖缺失时，对应解析测试会标记为跳过。 [验收测试](../tests/test_lessons_01_03.py)
+
+```console
+python -m tutorials.ingestion.exercises.lesson_03
+python -m unittest tutorials.ingestion.tests.test_lessons_01_03 -v
+```
+
+独立完成后，可执行 `python -m tutorials.ingestion.solutions.lesson_03` 检查完整输出。 [参考答案](../solutions/lesson_03.py)
+
+## 综合任务
+
+模拟另一张从 `D4` 开始的工作表「复核」。将列换成「单位、指标、限值」顺序，写一行模拟数据和对应地址。复用 `rows_by_header()` 输出该行，再写一条测试证明「限值」仍能根据列名定位到正确的原表地址。
 
 ## 常见错误与排查
 
-- TXT 出现乱码或读取失败时，核实文件编码。若文件误以 `.txt` 保存却实为二进制，请从文件来源修复。
-- 同一段落和表格被分开遍历时，输出次序容易改变。查看 `iter_inner_content()` 和块序号，定位相关备注是否跟在表格后。
-- PDF 抽到的文字为空、跨栏顺序错误或漏掉表格时，依据页码查看原件再配置区域和复核方式。页码与文字是否可靠需要分别核对。
-- `data_only=True` 只能读取已有的 Excel 公式缓存，可能得到 `None`。教学示例用 `data_only=False` 保留公式原文，公式文本不能直接当作已经验证的水质结果。
-
-## 验收标准
-
-- TXT 有行号，DOCX 有块号及标题路径，PDF 有页码，XLSX 有 Sheet、区域和单元格坐标。
-- DOCX 和 XLSX 都能保留虚构 `COD` 行的比较符号及单位。PDF 空白页返回明确的 `needs_review` 块。
-- 参考解答能得到 `cells["限值"] == {"value": "≤ 120", "address": "B2"}`，并拒绝重复表头。
-
-## 正式项目对照
-
-- `parsers.parse()` 按后缀分发，返回 `ParsedDocument(blocks, issues)`。正文、层级、原文范围和表格在 `ParsedBlock` 中各有位置。 [解析分发](../../../src/ingest/parsers/__init__.py#L14) · [块与问题模型](../../../src/ingest/models.py#L25)
-- `text.parse_text()` 在 TXT 之上支持 Markdown 标题、围栏代码、列表及管道表格并记录行范围。`word.parse_docx()` 和 `_parse_body()` 处理原件正文顺序，另支持标题级别、表头配置、脚注和表格备注。 [TXT/Markdown](../../../src/ingest/parsers/text.py#L145) · [DOCX](../../../src/ingest/parsers/word.py#L209)
-- `pdf.parse_pdf()` 还会判断缺少可靠原生文本的页面，保存页码及区域；需要 OCR 时通过 `_read_ocr()` 记录置信度和复核信息。`workbook.parse_xlsx()` 支持指定范围和表头，保留合并来源、公式和缓存状态。 [PDF](../../../src/ingest/parsers/pdf.py#L280) · [OCR 复核](../../../src/ingest/parsers/pdf.py#L92) · [XLSX](../../../src/ingest/parsers/workbook.py#L57)
-- 第 04 课会在这些解析块的基础上清洗和归一化，继续保留引用位置。
+- TXT 的最后一段丢失时，检查循环读到文件末尾后是否写出了剩余段落。
+- Word 的段落与表格位置互换时，检查是否分别遍历了两个列表。原件中的相对位置可以通过 `iter_inner_content()` 检查。
+- PDF 输出为空或顺序错乱时，先用页码打开原件，核查原生文本层、栏布局与表格。
+- XLSX 中 `B2` 被放在错误的列名下时，先比较两张矩阵的列宽，再检查是否在两张矩阵中都跳过了第一行。
+- `data_only=True` 只能读取已有的 Excel 公式缓存，可能得到 `None`。教学示例保留公式字符串，数值使用前需要验证。
 
 ## 面试问题
 
-1. PDF 有文本层，但复制出来的数字和比较符号位置错误，如何定位和阻止错误值进入索引？
-2. Excel 公式和值的缓存有何区别？为什么表格坐标和字面值应同时保留？
-3. 怎样验证 Word 表格仍在原来的正文位置，且上下文中的标题和备注可以被找回？
+1. PDF 具有文本层，数字和比较符号的提取顺序仍然错误。如何定位并阻止错误值进入索引？
+2. 为什么 Excel 表格既要保存值和公式状态，也要保存工作表及坐标？
+3. 用什么测试可以证明表头列顺序变化后，字段仍对应原始单元格？
+
+## 正式项目对照
+
+- `parsers.parse()` 按后缀分发，返回 `ParsedDocument(blocks, issues)`。`ParsedBlock` 保存正文、层级、原文范围和可选表格。 [解析分发](../../../src/ingest/parsers/__init__.py#L14) · [块与问题模型](../../../src/ingest/models.py#L25)
+- `text.parse_text()` 支持 TXT 和 Markdown，记录标题、代码、列表和管道表格的原文行范围。`word.parse_docx()` 和 `_parse_body()` 额外处理标题级别、表头配置、脚注和表格备注。 [TXT/Markdown](../../../src/ingest/parsers/text.py#L145) · [DOCX](../../../src/ingest/parsers/word.py#L209)
+- `pdf.parse_pdf()` 保留页码与区域，对需要 OCR 的页面通过 `_read_ocr()` 记录置信度及复核信息。`workbook.parse_xlsx()` 可配置范围和表头，并保存单元格合并来源、公式和缓存状态。 [PDF](../../../src/ingest/parsers/pdf.py#L280) · [OCR 复核](../../../src/ingest/parsers/pdf.py#L92) · [XLSX](../../../src/ingest/parsers/workbook.py#L57)
+- 下一课为这组解析函数设计统一入口，并处理未知后缀和解析失败。 [第 04 课](04-dispatcher.md)

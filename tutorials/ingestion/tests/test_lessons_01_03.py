@@ -1,39 +1,23 @@
-"""前三课的可重复验收测试。"""
+"""第 02–03 课的可重复验收测试。"""
 
-from copy import deepcopy
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from tutorials.ingestion.examples.lesson_01 import make_document
-from tutorials.ingestion.examples.lesson_02 import scan_files
+from tutorials.ingestion.examples.lesson_02 import (
+    DEMO_BAD_PATH,
+    DEMO_LIMIT_PATH,
+    DEMO_NOTE_PATH,
+    make_reading_fixture,
+    scan_files,
+)
 from tutorials.ingestion.examples.lesson_03 import parse_docx, parse_pdf, parse_txt, parse_xlsx
+from tutorials.ingestion.exercises.lesson_02 import check_exercise as check_reading_exercise
+from tutorials.ingestion.exercises.lesson_03 import check_exercise as check_table_exercise
 from tutorials.ingestion.fixtures.build_sources import build_sources
-from tutorials.ingestion.solutions.lesson_01 import select_documents
 from tutorials.ingestion.solutions.lesson_02 import read_sources
 from tutorials.ingestion.solutions.lesson_03 import rows_by_header
-
-
-class DocumentTests(unittest.TestCase):
-    def test_body_and_optional_metadata_are_separate(self):
-        document = make_document("COD ≤ 120 mg/L", doc_id="DEMO-001", title="虚构标准", source_file="demo.txt")
-        self.assertEqual(document["page_content"], "COD ≤ 120 mg/L")
-        self.assertIsNone(document["metadata"]["plant"])
-        with self.assertRaises(ValueError):
-            make_document("  ", doc_id="DEMO-001", title="虚构标准", source_file="demo.txt")
-
-    def test_date_filter_preserves_input_and_includes_boundaries(self):
-        documents = [
-            {"metadata": {"plant": "青禾二号厂", "effective_date": "2026-01-01"}},
-            {"metadata": {"plant": "青禾一号厂", "effective_date": "2026-01-02", "expiry_date": "2026-01-02"}},
-            {"metadata": {"plant": "青禾一号厂", "effective_date": "2026-02-01"}},
-            {"metadata": {"plant": "青禾一号厂", "effective_date": "2025-01-01", "expiry_date": "2025-12-31"}},
-            {"metadata": {"plant": "青禾一号厂"}},
-        ]
-        before = deepcopy(documents)
-        self.assertEqual(select_documents(documents, "青禾一号厂", "2026-01-02"), [documents[1]])
-        self.assertEqual(documents, before)
 
 
 class FileTests(unittest.TestCase):
@@ -42,21 +26,15 @@ class FileTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def test_scan_order_and_readable_paths_with_separate_decode_issue(self):
-        folder = self.root / "制度"
-        folder.mkdir()
-        (folder / "A.TXT").write_bytes("COD ≤ 120 mg/L".encode("utf-8-sig"))
-        (folder / "B.txt").write_bytes(b"\xff")
-        (folder / "~$lock.txt").touch()
-        (folder / ".hidden.txt").touch()
-        (folder / "guide.csv").touch()
+    def test_scan_sorts_candidate_paths_and_skips_unrelated_entries(self):
+        make_reading_fixture(self.root)
         paths = scan_files(self.root, {".txt"})
-        self.assertEqual([path.name for path in paths], ["A.TXT", "B.txt"])
         self.assertTrue(all(path.is_absolute() for path in paths))
+        self.assertEqual([path.relative_to(self.root.resolve()).as_posix() for path in paths],
+                         [DEMO_BAD_PATH, DEMO_LIMIT_PATH, DEMO_NOTE_PATH])
 
-        records, issues = read_sources(self.root)
-        self.assertEqual(records, [{"source_relpath": "制度/A.TXT", "text": "COD ≤ 120 mg/L"}])
-        self.assertEqual(issues, [{"source_relpath": "制度/B.txt", "error": "UnicodeDecodeError"}])
+    def test_reading_reference_uses_the_learner_checks(self):
+        check_reading_exercise(read_sources)
 
     def test_scan_skips_symbolic_links(self):
         regular = self.root / "regular.txt"
@@ -73,6 +51,13 @@ class FileTests(unittest.TestCase):
         self.assertEqual(len(blocks), 3)
         self.assertIn("COD ≤ 120 mg/L", blocks[1]["text"])
         self.assertEqual(blocks[1]["source"], {"line_start": 4, "line_end": 5})
+
+    def test_txt_finishes_last_paragraph_without_terminal_blank_line(self):
+        sample = self.root / "demo.txt"
+        sample.write_text("演示文本。\n\nCOD ≤ 120 mg/L。", encoding="utf-8")
+        self.assertEqual(parse_txt(sample)[-1], {
+            "kind": "text", "text": "COD ≤ 120 mg/L。", "source": {"line_start": 3, "line_end": 3},
+        })
 
     @unittest.skipUnless(find_spec("docx"), "需要 python-docx")
     def test_docx_preserves_order_heading_and_table(self):
@@ -101,7 +86,5 @@ class FileTests(unittest.TestCase):
         row, = rows_by_header(block)
         self.assertEqual(row["cells"]["限值"], {"value": "≤ 120", "address": "B2"})
 
-    def test_table_solution_rejects_ambiguous_headers(self):
-        block = {"rows": [["指标", "指标"]], "cell_addresses": [["A1", "B1"]], "source": {"sheet": "限值"}}
-        with self.assertRaises(ValueError):
-            rows_by_header(block)
+    def test_table_reference_uses_the_learner_checks(self):
+        check_table_exercise(rows_by_header)

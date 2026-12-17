@@ -6,9 +6,23 @@ import unittest
 from tutorials.ingestion.examples.lesson_07 import SAMPLE_TABLE, chunk_table
 from tutorials.ingestion.examples.lesson_08 import PASSAGE, make_parent_child
 from tutorials.ingestion.examples.lesson_09 import hash_file, revision_id
+from tutorials.ingestion.exercises.lesson_07 import check_exercise as check_table_exercise
+from tutorials.ingestion.exercises.lesson_08 import check_exercise as check_context_exercise
+from tutorials.ingestion.exercises.lesson_09 import check_exercise as check_identity_exercise
 from tutorials.ingestion.solutions.lesson_07 import chunk_table_preserving_groups
 from tutorials.ingestion.solutions.lesson_08 import expand_context
 from tutorials.ingestion.solutions.lesson_09 import classify_file
+
+
+class ExerciseContractTests(unittest.TestCase):
+    def test_table_exercise_contract(self):
+        check_table_exercise(chunk_table_preserving_groups)
+
+    def test_context_exercise_contract(self):
+        check_context_exercise(expand_context)
+
+    def test_identity_exercise_contract(self):
+        check_identity_exercise(classify_file)
 
 
 class TableChunkTests(unittest.TestCase):

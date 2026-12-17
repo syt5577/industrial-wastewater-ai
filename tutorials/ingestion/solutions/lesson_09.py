@@ -20,7 +20,12 @@ def classify_file(path: Path, doc_id: str, previous: dict | None = None) -> tupl
 
 if __name__ == "__main__":
     with TemporaryDirectory() as folder:
-        file = Path(folder) / "青禾教学说明.txt"
-        file.write_bytes("COD ≤ 120 mg/L\n".encode("utf-8"))
-        status, record = classify_file(file, "D_QH01")
-        print(status, classify_file(file, "D_QH01", record)[0])
+        original = Path(folder) / "青禾教学说明.txt"
+        revised = Path(folder) / "青禾教学说明修订版.txt"
+        contents = "COD ≤ 120 mg/L\n".encode("utf-8")
+        original.write_bytes(contents)
+        revised.write_bytes(contents + "补充复核记录。\n".encode("utf-8"))
+        status, record = classify_file(original, "D_QH01")
+        same, _ = classify_file(original, "D_QH01", record)
+        changed, _ = classify_file(revised, "D_QH01", record)
+        print(status, same, changed)

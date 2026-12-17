@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from tutorials.ingestion.capstone import FIXTURES, build
+from tutorials.ingestion.capstone import FIXTURES, _prepare, build
 from tutorials.ingestion.examples.lesson_13 import read_snapshot
 from tutorials.ingestion.examples.lesson_14 import search_current
 from tutorials.ingestion.fixtures.build_sources import build_sources
@@ -79,6 +79,23 @@ class CapstoneTests(unittest.TestCase):
             self.assertIn("MalformedFixtureError", result["issues"][0]["message"])
             self.assertEqual(result["issues"][0]["path"], "合成损坏文档.pdf")
             self.assertFalse((output / "CURRENT").exists())
+
+    def test_broken_parent_link_blocks_publisher(self):
+        def prepare_with_broken_link(path, metadata):
+            payload = _prepare(path, metadata)
+            payload["children"][0]["metadata"]["parent_id"] = "P-MISSING"
+            return payload
+
+        with TemporaryDirectory() as directory:
+            raw, output = Path(directory) / "raw", Path(directory) / "release"
+            copytree(FIXTURES, raw)
+            first = build(raw, output)
+            self.assertIsNotNone(first["snapshot_id"])
+            with patch("tutorials.ingestion.capstone._prepare", side_effect=prepare_with_broken_link):
+                result = build(raw, output, rules_version="inject-broken-link")
+            self.assertIn("PARENT_LINK", [issue["code"] for issue in result["issues"]])
+            self.assertIsNone(result["snapshot_id"])
+            self.assertEqual(read_snapshot(output)["snapshot_id"], first["snapshot_id"])
 
     @unittest.skipUnless(
         all(find_spec(name) for name in ("docx", "openpyxl", "pdfplumber")),

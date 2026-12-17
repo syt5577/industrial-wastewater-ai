@@ -4,6 +4,14 @@ from datetime import date
 import json
 
 
+DEMO_BLOCK = {
+    "kind": "text",
+    "text": "青禾一号厂（合成数据）\r\nCOD ≤ 120 mg/L（虚构限值）\r取样后核对 pH 6–9。",
+    "source": {"line_start": 3, "line_end": 5},
+}
+DEMO_METADATA = {"doc_id": "DEMO-QH-001", "plant": "青禾一号厂", "effective_date": "2026-01-15"}
+
+
 def normalize_text(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
@@ -27,10 +35,14 @@ def normalize_metadata(values: dict) -> dict:
 
 
 if __name__ == "__main__":
-    text = "青禾一号厂（合成数据）\r\nCOD ≤ 120 mg/L（虚构限值）\r取样后核对 pH 6–9。"
-    fields = {"doc_id": "DEMO-QH-001", "plant": "青禾一号厂", "effective_date": "2026-01-15"}
+    print(f"正文输入 {DEMO_BLOCK['text']!r}")
     print(json.dumps(
-        {"text": normalize_text(text), "metadata": normalize_metadata(fields)},
+        {
+            "kind": DEMO_BLOCK["kind"],
+            "text": normalize_text(DEMO_BLOCK["text"]),
+            "source": dict(DEMO_BLOCK["source"]),
+            "metadata": normalize_metadata(DEMO_METADATA),
+        },
         ensure_ascii=False,
         indent=2,
     ))
