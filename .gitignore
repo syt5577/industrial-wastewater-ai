@@ -30,3 +30,6 @@ Thumbs.db
 # Local vector databases
 chroma_db/
 vector_store/
+
+# Multimodal ingestion working data and machine-local configuration
+config/ingestion.*.local.toml

@@ -30,9 +30,20 @@ class ParsedBlock:
     source_spans: tuple[dict, ...]
     table: dict | None = None
     protected: bool = False
+    image: dict | None = None
+
+
+@dataclass(frozen=True)
+class ImageAsset:
+    data: bytes | None
+    source: dict
+    heading_path: tuple[str, ...] = ()
+    context: tuple[str, ...] = ()
+    origin: str | None = None
 
 
 @dataclass(frozen=True)
 class ParsedDocument:
     blocks: list[ParsedBlock]
     issues: list[Issue]
+    images: list[ImageAsset] = field(default_factory=list)

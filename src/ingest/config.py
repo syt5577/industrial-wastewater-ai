@@ -1,6 +1,6 @@
 """Load portable TOML configuration independently of the application."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import tomllib
 
@@ -16,6 +16,7 @@ class Settings:
     parsers: dict
     chunking: dict
     ocr: dict
+    multimodal: dict = field(default_factory=dict)
 
 
 def _table(config: dict, key: str) -> dict:
@@ -36,7 +37,7 @@ def load_settings(path: Path) -> Settings:
     with path.open("rb") as stream:
         config = tomllib.load(stream)
 
-    allowed = {"ingestion", "documents", "parsers", "chunking", "ocr"}
+    allowed = {"ingestion", "documents", "parsers", "chunking", "ocr", "multimodal"}
     if unknown := set(config) - allowed:
         raise ValueError(f"unknown configuration tables: {', '.join(sorted(unknown))}")
     options = _table(config, "ingestion")
@@ -60,7 +61,12 @@ def load_settings(path: Path) -> Settings:
     parser_names = {"pdf", "docx", "xlsx", "txt", "md", "markdown"}
     if set(parsers) - parser_names or any(not isinstance(profile, dict) for profile in parsers.values()):
         raise ValueError("[parsers] must contain supported format profiles")
+    from .multimodal import load_multimodal
+
+    multimodal = _table(config, "multimodal")
+    load_multimodal(multimodal)
     return Settings(
         raw_dir, output_dir, inventory_path, approve_unlisted, archive_originals,
         _table(config, "documents"), parsers, _table(config, "chunking"), _table(config, "ocr"),
+        multimodal,
     )

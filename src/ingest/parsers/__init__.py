@@ -11,13 +11,15 @@ from .workbook import parse_xlsx
 __all__ = ["OCR", "OCRPage", "TesseractOCR", "build_ocr", "parse"]
 
 
-def parse(path: Path, options: dict, *, ocr: OCR | None = None) -> ParsedDocument:
+def parse(path: Path, options: dict, *, ocr: OCR | None = None, collect_images: bool = False, image_resolution: int = 150,
+          extract_image_data: bool = True) -> ParsedDocument:
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix == ".pdf":
-        return parse_pdf(path, options, ocr=ocr)
+        return parse_pdf(path, options, ocr=ocr, collect_images=collect_images, image_resolution=image_resolution,
+                         extract_image_data=extract_image_data)
     if suffix == ".docx":
-        return parse_docx(path, options)
+        return parse_docx(path, options, collect_images=collect_images, extract_image_data=extract_image_data)
     if suffix == ".xlsx":
         return parse_xlsx(path, options)
     if suffix in {".txt", ".md", ".markdown"}:

@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable
 from itertools import chain
+import re
 
 from .models import Issue
 
@@ -40,6 +41,18 @@ def _by_id(records: Iterable[dict], id_field: str, issues: list[Issue]) -> dict:
     return indexed
 
 
+def image_is_reviewed(metadata: dict) -> bool:
+    if metadata.get("content_type") != "image":
+        return "image_id" not in metadata
+    return (
+        metadata.get("review_status") == "approved" and metadata.get("needs_review") is False
+        and isinstance(metadata.get("image_id"), str)
+        and re.fullmatch(r"IMG_[0-9a-f]{64}", metadata["image_id"]) is not None
+        and all(isinstance(metadata.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", metadata[key])
+                for key in ("image_hash", "review_digest"))
+    )
+
+
 def validate_corpus(documents: list[dict], parents: list[dict], children: list[dict]):
     issues: list[Issue] = []
     by_doc = _by_id(documents, "doc_id", issues)
@@ -65,8 +78,10 @@ def validate_corpus(documents: list[dict], parents: list[dict], children: list[d
         location = {"id": identity}
         if not isinstance(record.get("page_content"), str) or not record["page_content"].strip():
             issues.append(Issue("EMPTY_CHUNK", "chunk has no searchable/citable text", location=location))
-        if metadata.get("content_type") not in {"text", "table", "mixed"}:
+        if metadata.get("content_type") not in {"text", "table", "mixed", "image"}:
             issues.append(Issue("CONTENT_TYPE", "chunk is missing a supported content type", location=location))
+        if not image_is_reviewed(metadata):
+            issues.append(Issue("UNREVIEWED_IMAGE", "Image evidence has not been approved.", location=location))
         spans = metadata.get("source_spans")
         if not spans or any(not _locator_exists(span) for span in spans):
             issues.append(Issue("SOURCE_SPAN", "chunk is missing a valid source locator", location=location))
