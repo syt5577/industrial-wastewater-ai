@@ -6,9 +6,15 @@
 
 前置知识是列表切片、字典和从零开始的索引。先完成第 06 课的文字切片；如需复习表格解析，可回看第 03 课。 [文字切片](06-chunking.md) · [原件解析](03-formats.md)
 
-- **A级 · 必须掌握**　每次输出完整的数据行，并带上表头、适用注释和位置。
-- **B级 · 理解原理**　能说明零基右开区间与工作表行号的换算，能移动切口以保住受保护行组。
+- **A级 · 理解、修改和调试**　每次输出完整的数据行，并带上表头、适用注释和位置。
+- **B级 · 理解设计并能阅读和调用**　能说明零基右开区间与工作表行号的换算，能移动切口以保住受保护行组。
 - **C级 · 了解即可**　知道实际表格可能有多级表头、公式、合并单元格及页内坐标。
+
+## 跟着数据走
+
+工艺表里不同采样点可能共用指标名，各块需要带上表头和适用条件，才能解释数值。本课从 [examples/lesson_07.py](../examples/lesson_07.py) 的 `SAMPLE_TABLE` 取输入。它预先将表头放进 `headers`，让 `rows` 只保留数据行。第 03 课的解析块则把表头存在 `rows[0]`。本课入口把示例表交给 `chunk_table()`，由 `render_table_chunk()` 生成 `page_content` 和带行号的 `metadata`。打印的首块对应第 2 行，仍包含 `COD | ≤ | 120 | mg/L | 常规接收`。
+
+在仓库根目录运行 `python -m tutorials.ingestion.examples.lesson_07`。
 
 ## 输入、字段与预期输出
 
@@ -59,6 +65,8 @@
    程序先输出 `子块数：3`，再输出第一块正文，最后显示 `数据定位：接收标准 第 2 行`。
 
 ## 独立练习
+
+编辑 [exercises/lesson_07.py](../exercises/lesson_07.py) 的 `chunk_table_preserving_groups(table, rows_per_chunk, keep_with_previous)`。自测复制 `SAMPLE_TABLE`，首次调用带入目标行数 1 和 `{3}`，期望两块的起止行分别是 `(2, 3)` 和 `(4, 4)`。先单步查看第一个切口的工作表行号，再核对块中的表头与注释。
 
 在练习文件补全 `chunk_table_preserving_groups(table, rows_per_chunk, keep_with_previous)`。已有的 `render_table_chunk(table, start, stop)` 接收从零开始、右侧不包含的行区间。按下列步骤写出切分逻辑。 [练习模板](../exercises/lesson_07.py)
 

@@ -6,9 +6,15 @@
 
 前置知识是父子块、字典字段访问，以及第 13 课的 `read_snapshot()`。用标准库完成本课即可，也可以在装好检索依赖后运行离线集成示例。 [第 08 课](08-parent-child.md) · [第 13 课](13-snapshot.md)
 
-- **A级 · 必须掌握**　能从子块 ID 找回来源和正文，能用两路名次计算 RRF 分数。
-- **B级 · 理解原理**　能区分关键词得分、向量距离和融合得分，解释两路为什么要使用同一批子块。
+- **A级 · 理解、修改和调试**　能从子块 ID 找回来源和正文，能用两路名次计算 RRF 分数。
+- **B级 · 理解设计并能阅读和调用**　能区分关键词得分、向量距离和融合得分，解释两路为什么要使用同一批子块。
 - **C级 · 了解即可**　知道正式 Embedding 效果要用业务问题和人工标注验证，索引性能还取决于语料规模。
+
+## 跟着数据走
+
+值班员问 COD 时，需要把匹配证据与具体规程关联起来。默认入口调用 [examples/lesson_14.py](../examples/lesson_14.py) 的 `publish_demo(root)`，将第 13 课提供的样例行与附加证据写入临时快照，随后用默认查询 `COD` 调用 `search_current()`。函数读取当前代次的 `children`，生成两路教学候选，交给 `rrf_rank()` 再按子块 ID 取回证据。终端输出 `DEMO-001-C2 0.024590 青禾一号厂 COD ≤ 120 mg/L。`。传入 `--root` 时，输入改为该目录已发布的快照。可选正式函数模式的调用方式见下文。
+
+在仓库根目录运行 `python -m tutorials.ingestion.examples.lesson_14`。
 
 ## 输入、字段与预期输出
 
@@ -92,6 +98,8 @@
    ```
 
 ## 独立练习
+
+编辑 [exercises/lesson_14.py](../exercises/lesson_14.py) 的 `top_evidence(root, query)`。自测先发布教学样例。以 `COD` 查询时，取首条教学命中的 `record`，从其 `metadata` 读文件名和子块 ID，再带上 `page_content`。预期为 `青禾一号厂-水质接收标准.txt | DEMO-001-C2 | 青禾一号厂 COD ≤ 120 mg/L。`，查询 `warranty` 应返回 `None`。
 
 完成 `top_evidence(root, query)`。输入为快照根目录和查询。调用 `search_current()` 并取 `limit=1`。有命中时，从首条结果的 `record` 取 `metadata.source_file`、`metadata.chunk_id` 和 `page_content`，用 ` | ` 拼接，返回完整字符串。没有命中时返回 `None`。本课用能命中 `COD` 的记录和无命中的 `warranty` 查询检查两个分支。 [练习模板](../exercises/lesson_14.py)
 

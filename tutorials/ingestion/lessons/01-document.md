@@ -6,9 +6,15 @@
 
 前置知识是字符串、字典、列表和函数。本课只用标准库。
 
-- **A级 · 必须掌握**　会构造 `page_content` 与 `metadata`，会从元数据判断适用性。
-- **B级 · 理解原理**　能解释为什么 JSON 中用日期字符串存储、在 Python 中用 `date` 比较，以及 `None` 对不同日期字段表示什么。
+- **A级 · 理解、修改和调试**　会构造 `page_content` 与 `metadata`，会从元数据判断适用性。
+- **B级 · 理解设计并能阅读和调用**　能解释为什么 JSON 中用日期字符串存储、在 Python 中用 `date` 比较，以及 `None` 对不同日期字段表示什么。
 - **C级 · 了解即可**　知道正式记录还会携带修订号与原文位置，第 02、08、09 课会逐步增加这些信息。
+
+## 跟着数据走
+
+如果两个污水厂采用不同的接收规程，检索出的限值需要先核对厂区和有效日期。此处的记录都由 [示例文件](../examples/lesson_01.py) 中的 `demo_documents()` 在内存生成。它将每组编号、厂区、起止日期交给 `make_document()`，后者返回两层字典。示例取第三条 `DEMO-001`，将固定查询日传给 `parse_calendar_date()`，再调用 `is_effective()`。终端先打印该条完整 JSON，再打印 `查询日处于有效期：True`。批量筛选使用同一批完整记录。
+
+在仓库根目录运行 `python -m tutorials.ingestion.examples.lesson_01`。
 
 ## 输入、字段与预期输出
 
@@ -74,6 +80,8 @@
    命令打印前面的完整 JSON，末行是 `查询日处于有效期：True`。在示例中省略两个日期再运行，JSON 里会出现两个 `null`，时间判定返回 `False`。 [示例源码](../examples/lesson_01.py)
 
 ## 独立练习
+
+编辑 [exercises/lesson_01.py](../exercises/lesson_01.py) 的 `select_documents()`。练习入口的 `check_exercise()` 调用 `demo_documents()` 取得列表，再传入厂区和日期。主案例返回 `DEMO-002`、`DEMO-001` 对应的完整字典。结果不符时，先在单条记录上分别查看厂区比较和日期比较。
 
 完成 `select_documents(documents, plant, at_date)`。输入是 `make_document()` 生成的文档列表、非空厂区字符串和查询日期。先解析查询日，再逐条检查厂区与时间。返回完整文档列表并保留输入顺序。保留每条原记录的内容，供下一个步骤读取。
 

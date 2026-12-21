@@ -6,9 +6,15 @@
 
 前置知识是第 02 课的 `Path` 与文件读取，以及第 08 课的父子记录。本课只依赖 Python 标准库，示例和练习都使用临时目录。 [扫描与读取](02-scan.md) · [父子块](08-parent-child.md)
 
-- **A级 · 必须掌握**　会对字节流计算 SHA-256，能用 `doc_id` 和 `file_hash` 构成 `revision_id`。
-- **B级 · 理解原理**　能解释改名、同字节副本、字节修订与业务身份更换分别影响哪些标识。
+- **A级 · 理解、修改和调试**　会对字节流计算 SHA-256，能用 `doc_id` 和 `file_hash` 构成 `revision_id`。
+- **B级 · 理解设计并能阅读和调用**　能解释改名、同字节副本、字节修订与业务身份更换分别影响哪些标识。
 - **C级 · 了解即可**　知道文件哈希可参与后续增量判断，是否能复用产物还要检查处理参数和缓存状态。
+
+## 跟着数据走
+
+归档人员把一份污水规程改名时，知识库仍需辨别它是否为同一版；追加新的操作要求则需要留下新版。示例入口在临时目录创建初版、同字节副本和修订版。`hash_file(path)` 读取的是磁盘原始字节，`revision_id(doc_id, file_hash)` 将文档身份和摘要组合起来。终端会看到 64 位十六进制摘要长度和三个 `True`。读到 `while block := stream.read(...)` 时，可先把它展开为循环内读取、发现空字节就退出、否则更新摘要。
+
+在仓库根目录运行 `python -m tutorials.ingestion.examples.lesson_09`。
 
 ## 输入、字段与预期输出
 
@@ -61,6 +67,8 @@
    ```
 
 ## 独立练习
+
+编辑 [exercises/lesson_09.py](../exercises/lesson_09.py) 的 `classify_file(path, doc_id, previous=None)`。首次调用传入初版路径，返回 `("new", record)`；下一次将这条 `record` 传成 `previous`，同字节副本返回 `unchanged`，修订版返回 `modified`。改名误判时，分别打印两份字节摘要和传入的业务编号。
 
 补全 `classify_file(path, doc_id, previous=None)`。先核对上次记录的业务身份，然后调用 `hash_file(path)`，构造包含三个字段的本次记录。按「无上次记录、哈希相同、哈希不同」返回 `new`、`unchanged`、`modified`。比较过程中保留原文件及上一条记录。上一条记录属于另一份业务文档时抛出 `ValueError`。 [练习模板](../exercises/lesson_09.py)
 

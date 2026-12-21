@@ -6,9 +6,30 @@
 
 前置知识是文件读取、列表索引、`enumerate(start=1)` 和 `with`。TXT 和独立练习只用标准库。DOCX、PDF、XLSX 示例使用仓库已有的固定版本依赖。
 
-- **A级 · 必须掌握**　说清 `kind`、`text`、`source` 的分工，能按下标将表头、字段值和坐标对齐。
-- **B级 · 理解原理**　能说明 TXT 行号、Word 块号、PDF 页码和 Excel 单元格位置各如何回查。
+- **A级 · 理解、修改和调试**　说清 `kind`、`text`、`source` 的分工，能按下标将表头、字段值和坐标对齐。
+- **B级 · 理解设计并能阅读和调用**　能说明 TXT 行号、Word 块号、PDF 页码和 Excel 单元格位置各如何回查。
 - **C级 · 了解即可**　了解生产项目如何记录 OCR 复核、合并单元格和 Excel 公式缓存。
+
+## 跟着数据走
+
+污水厂的工艺限值常来自工作簿。需要复核答案时，现场人员要能打开原文件、定位工作表并找到对应格子。
+
+- **运行文件解析**。无参数命令读取 `fixtures/acceptance_demo.txt`，使用 `parse_txt(path)`，输出带行号的块列表，其中限值位于第 4–5 行。要看 Excel 输入，按本课后面的生成命令创建工作簿，再将其路径交给同一模块入口。入口选择 `parse_xlsx(path)`，将实际单元格读成解析块。
+- **运行内存练习**。`demo_table_block()` 定义在 [examples/lesson_03.py](../examples/lesson_03.py#L51)，它创建并返回一个虚构 XLSX 解析块，调用时不传参数，也不读磁盘。练习和参考答案都用这份数据。从仓库根目录启动 `python` 后，可以先实际取出 `block`。
+
+```python
+from tutorials.ingestion.examples.lesson_03 import demo_table_block
+
+block = demo_table_block()
+print(block["rows"][1])            # ['COD', '≤ 120', 'mg/L']
+print(block["cell_addresses"][1])  # ['A2', 'B2', 'C2']
+```
+
+`rows` 放值，第一行是表头。`cell_addresses` 放同一批格子的 A1 坐标，两张表相同下标代表同一个格子。先按第 2 行、第 2 列找出值 `≤ 120` 和地址 `B2`，再用第一行同一列的 `限值` 作键。初读参考答案时，可以把 `zip(headers, row, coordinates)` 想成先验证等宽，再用 `for index in range(len(headers))` 逐一取三张列表的第 `index` 项。下面的完整结果之所以按表头组织，是为了能直接用 `record["cells"]["限值"]` 取出值和地址，即使列顺序变化，也可按列名读取。
+
+一条审核线索可以写成 `acceptance_demo.xlsx → 限值 → B2`。文件名由调用方保留，`rows_by_header()` 的返回结果提供工作表与格子，方便核对被引用的证据。毕业项目通过自己的表格分支传递工作表和行范围，正式工程在表格切片时保留来源信息。 [毕业项目表格处理](../capstone.py#L29) · [正式切片](../../../src/ingest/chunking.py#L222)
+
+在仓库根目录运行 `python -m tutorials.ingestion.examples.lesson_03`。
 
 ## 输入、字段与预期输出
 
@@ -129,6 +150,8 @@
 4. **把一格推广到一行。** 三个列下标分别对应 `A2`、`B2` 和 `C2`。先核对矩阵的行数与列宽，再用下标循环或 `zip()` 逐列读取。普通 `zip()` 会在较短的一组结束时停止，因此先行检查可以暴露少格。判断空行时逐格检查 `value is None`。数字 `0` 在布尔判断中为假，但它仍是原样保留的有效值。 [示例源码](../examples/lesson_03.py) · [合成文件生成器](../fixtures/build_sources.py)
 
 ## 独立练习
+
+编辑 [exercises/lesson_03.py](../exercises/lesson_03.py) 的 `rows_by_header(block)`。模块入口走 `check_exercise(rows_by_header)`，再由自测生成并传入前面看到的同一个 `block`。先让 `限值` 的首条输出成为 `{"value": "≤ 120", "address": "B2"}`，再核对第二条的数值零、全空行被跳过，以及坏表头会报错。需要看已完成的完整输出时，在仓库根目录运行 `python -m tutorials.ingestion.solutions.lesson_03`。
 
 完成 `rows_by_header(block)`。输入形状与上面的 `demo_table_block()` 相同。先比较 `rows` 和 `cell_addresses` 的行数。两个矩阵都为空时返回 `[]`。第一行是单层表头，列名必须是非空白字符串且互不重复。两张矩阵的每一行都应和表头同宽，重复或空白表头及形状不符都抛出 `ValueError`。
 

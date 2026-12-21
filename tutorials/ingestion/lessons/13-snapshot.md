@@ -6,9 +6,15 @@
 
 前置知识是 JSONL、父子块的关联、SHA-256 和批次校验。第 12 课的 `prepare_release()` 用 `title` 和 `text` 演示编排与错误传播。毕业项目在批次准备和校验结束后，才将下面三组记录交给本课的发布函数。 [第 12 课](12-pipeline.md) · [毕业项目](../capstone.md)
 
-- **A级 · 必须掌握**　用快照编号和 `CURRENT` 查回指定代次，能判断发布中断时读者会看到哪一代。
-- **B级 · 理解原理**　能描述序列化、文件摘要、清单、目录提交与指针切换之间的关系。
+- **A级 · 理解、修改和调试**　用快照编号和 `CURRENT` 查回指定代次，能判断发布中断时读者会看到哪一代。
+- **B级 · 理解设计并能阅读和调用**　能描述序列化、文件摘要、清单、目录提交与指针切换之间的关系。
 - **C级 · 了解即可**　单机以外的并发发布和故障恢复需要结合存储系统设计。
+
+## 跟着数据走
+
+当接收限值更新时，查询方应一次读到同一代规程的正文和来源，旧版也要可回查。[examples/lesson_13.py](../examples/lesson_13.py) 的 `demo_rows(1)` 和 `demo_rows(2)` 各返回三张表。先把 `*demo_rows(1)` 读成普通写法 `documents, parents, children = demo_rows(1)`，再把这三项依次传给 `publish_snapshot(root, documents, parents, children)`。发布生成三份 JSONL、清单和 `CURRENT`。默认命令将它们写在临时目录，输出旧版 150、新版 120，以及相同输入复用快照的 `True`。若要给第 14 课使用同一个快照，按下文的 `--root` 命令保留目录。
+
+在仓库根目录运行 `python -m tutorials.ingestion.examples.lesson_13`。
 
 ## 输入、字段与预期输出
 
@@ -99,6 +105,8 @@
    ```
 
 ## 独立练习
+
+编辑 [exercises/lesson_13.py](../exercises/lesson_13.py) 的 `compare_first_child(root, previous_id)`。自测先发两版并给你第一版编号。分别用明确的旧编号和默认的当前指针读取，返回两个编号与两段正文。当前版为空时其首条正文应为 `None`。若旧版和当前版返回同一句，检查是否两次都省略了编号。
 
 完成 `compare_first_child(root, previous_id)`。输入为已有两份快照的目录和历史编号。用 `read_snapshot()` 取出指定历史快照，再读取当前快照。从各自的 `children` 列表取第一条 `page_content`。返回前面示例中的四个键。任一版本的子块列表为空时，该版本的证据文本字段为 `None`。历史编号无效时，原样传递读取触发的 `ValueError`。 [练习模板](../exercises/lesson_13.py)
 

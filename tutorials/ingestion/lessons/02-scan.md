@@ -6,9 +6,15 @@
 
 前置知识是循环、字典、集合和基本异常处理。本课只用标准库。
 
-- **A级 · 必须掌握**　用 `Path` 打开文件，用 `relative_to().as_posix()` 记录相对路径，逐文件隔离读取失败。
-- **B级 · 理解原理**　解释后缀过滤、稳定排序和 `utf-8-sig`，能指出为什么扫描与读取会在不同阶段失败。
+- **A级 · 理解、修改和调试**　用 `Path` 打开文件，用 `relative_to().as_posix()` 记录相对路径，逐文件隔离读取失败。
+- **B级 · 理解设计并能阅读和调用**　解释后缀过滤、稳定排序和 `utf-8-sig`，能指出为什么扫描与读取会在不同阶段失败。
 - **C级 · 了解即可**　知道正式项目会检查 Unicode 和大小写路径冲突，识别 Windows 重解析点并记录改名。
+
+## 跟着数据走
+
+工艺规程和归档记录经常同名，来源需要保留目录。同一个示例有两条数据路径。无参数运行时，`examples/lesson_02.py` 的入口把 `FIXTURES` 目录传给 `scan_files()`，终端列出 `acceptance_demo.txt`、`capstone/异常处置.txt` 和 `capstone/接收规程.txt`。跟练时，`make_reading_fixture(root)` 会把正常文件、坏编码文件和干扰项写进临时目录。扫描先返回可打开的 `Path`，逐文件读取再将相对路径与正文或错误配成一条记录。输出形状见下节。
+
+在仓库根目录运行 `python -m tutorials.ingestion.examples.lesson_02`。
 
 ## 输入、字段与预期输出
 
@@ -86,6 +92,8 @@
 4. **在循环中手推三次状态。** 读取 `01-损坏.txt` 时严格解码失败，问题列表增加一项，成功列表仍为空。读取 `02-DEMO-001.TXT` 后成功列表有一项，读取 `03-备注.txt` 后有两项。若 `except` 捕获的变量叫 `error`，`type(error).__name__` 会得到 `UnicodeDecodeError` 这样的类名。要得到上述结果，异常处理应放在单次读取周围，出错后进入下一次循环。 [示例源码](../examples/lesson_02.py)
 
 ## 独立练习
+
+编辑 [exercises/lesson_02.py](../exercises/lesson_02.py) 的 `read_sources(root)`。自测先建临时目录再调用函数，预期得到两条正文记录和一条 `UnicodeDecodeError` 问题记录。若第一份文件失败后两张列表都为空，检查异常捕获是否包在单文件循环内。
 
 完成 `read_sources(root)`。参数 `root` 是一个存在的普通目录。调用 `scan_files(root, {".txt"})` 获取候选。逐个计算相对路径，再用 `Path.read_text(encoding="utf-8-sig")` 读取文件。读取成功时将相对路径和正文放入 `records`。遇到 `UnicodeDecodeError` 或打开失败的 `OSError` 时，把相对路径和异常类名放入 `issues`，继续下一文件。
 
