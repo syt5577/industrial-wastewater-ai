@@ -6,6 +6,7 @@ from pathlib import Path
 
 from langchain_core.documents import Document
 
+from src.ingest.validate import image_is_reviewed
 from src.ingest.publish import DATA_FILES, DIGEST_RE, SCHEMA_VERSION, read_pointer
 
 
@@ -128,6 +129,8 @@ def _chunk_fields(record, name: str):
     metadata = record.get("metadata")
     if not isinstance(text, str) or not text.strip() or not isinstance(metadata, dict):
         raise IngestionUnavailableError(f"{name} 含无效的 page_content 或 metadata。")
+    if not image_is_reviewed(metadata):
+        raise IngestionUnavailableError("入库语料含未复核的图片证据。")
     parent_id = metadata.get("parent_id")
     if not isinstance(parent_id, str) or not parent_id.strip():
         raise IngestionUnavailableError(f"{name} 缺少 parent_id。")

@@ -6,6 +6,7 @@ from importlib.metadata import PackageNotFoundError, version
 import logging
 from pathlib import Path
 import unicodedata
+from time import monotonic
 from uuid import uuid4
 
 from . import publish
@@ -13,6 +14,7 @@ from .chunking import make_chunks
 from .config import Settings
 from .inventory import discover, hash_file
 from .models import Issue, SourceFile
+from .multimodal import ImageProcessor, load_multimodal
 from .normalize import active_on, normalize_source
 from .parsers import build_ocr, parse
 from .validate import validate_corpus
@@ -68,7 +70,7 @@ def _parser_profile(source: SourceFile, settings: Settings) -> tuple[dict, str |
     return profile, installed
 
 
-def _processing_key(source: SourceFile, settings: Settings, profile: dict, parser_version: str | None) -> str:
+def _processing_key(source: SourceFile, settings: Settings, profile: dict, parser_version: str | None, images=None) -> str:
     return publish.digest(publish.canonical_json({
         "pipeline_version": PIPELINE_VERSION,
         "metadata": source.metadata,
@@ -77,6 +79,7 @@ def _processing_key(source: SourceFile, settings: Settings, profile: dict, parse
         "ocr": settings.ocr if source.path.suffix.lower() == ".pdf" else {},
         "chunking": settings.chunking,
         "legacy_chunks": source.legacy_chunks,
+        **({"multimodal": images.policy} if images and images.active and source.path.suffix.lower() in {".docx", ".pdf"} else {}),
     }))
 
 
@@ -88,18 +91,36 @@ def _has_errors(issues: list[dict]) -> bool:
     return any(issue["severity"] == "error" for issue in issues)
 
 
-def _process(source: SourceFile, settings: Settings, profile: dict, key: str, ocr) -> dict:
+def _process(source: SourceFile, settings: Settings, profile: dict, key: str, ocr, images=None) -> dict:
     if source.path.stat().st_size == 0:
         return {"issues": [asdict(Issue("EMPTY_FILE", "source is empty"))]}
-    parsed = parse(source.path, profile, ocr=ocr)
+    include_images = images is not None and images.collect_images
+    parse_options = {
+        "collect_images": True, "image_resolution": images.options["pdf_resolution"],
+        "extract_image_data": images.options["extract_images"],
+    } if include_images else {}
+    parsed = parse(source.path, profile, ocr=ocr, **parse_options)
     issues = [asdict(issue) for issue in parsed.issues]
-    if _has_errors(issues):
-        return {"issues": issues}
-    if not parsed.blocks:
-        return {"issues": [*issues, asdict(Issue("EMPTY_DOCUMENT", "parser produced no content"))]}
+    image_records = []
+    blocks = parsed.blocks
     if hash_file(source.path) != source.file_hash:
         return {"issues": [*issues, asdict(Issue("SOURCE_CHANGED", "source changed during processing"))]}
-    parents, children, chunk_issues = make_chunks(source, parsed.blocks, settings.chunking)
+    if include_images and parsed.images:
+        if _has_errors(issues):
+            image_records = images.describe(source, parsed.images)
+        else:
+            image_blocks, image_records, image_issues = images.process(source, parsed.images)
+            issues.extend(asdict(issue) for issue in image_issues)
+            source.metadata["content_incomplete"] = len(image_blocks) != len(image_records)
+            source.metadata["multimodal_reviewed"] = bool(image_blocks)
+            source.metadata["multimodal_policy"] = images.policy
+            blocks = [*blocks, *image_blocks]
+    if _has_errors(issues):
+        return {"issues": issues, "images": image_records}
+    if not blocks:
+        return {"issues": [*issues, asdict(Issue("EMPTY_DOCUMENT", "parser produced no approved content"))],
+                "images": image_records}
+    parents, children, chunk_issues = make_chunks(source, blocks, settings.chunking)
     document = {"metadata": source.metadata, "processing_fingerprint": key}
     _, parents, children, review = validate_corpus([document], parents, children)
     return {
@@ -107,6 +128,7 @@ def _process(source: SourceFile, settings: Settings, profile: dict, key: str, oc
         "parents": parents,
         "children": children,
         "issues": [*issues, *(asdict(issue) for issue in [*chunk_issues, *review])],
+        "images": image_records,
     }
 
 
@@ -148,7 +170,7 @@ def _publication_checks(
     return unsafe
 
 
-def _handle_source(source: SourceFile, settings: Settings, ocr, today: date, *, plan: bool, force: bool):
+def _handle_source(source: SourceFile, settings: Settings, ocr, today: date, *, plan: bool, force: bool, images=None):
     record = {
         "doc_id": source.doc_id, "source_relpath": source.relative_path, "file_hash": source.file_hash,
         "approval_status": source.approval_status, "issues": [],
@@ -167,21 +189,29 @@ def _handle_source(source: SourceFile, settings: Settings, ocr, today: date, *, 
             source.metadata["archived_source_path"] = archive.as_posix()
 
         profile, parser_version = _parser_profile(source, settings)
-        key = _processing_key(source, settings, profile, parser_version)
+        key = _processing_key(source, settings, profile, parser_version, images)
         cached = None if force else publish.read_cached(settings.output_dir, key)
         if plan:
             record["status"] = "skip" if cached else "process"
             return record, None
 
-        payload = cached if cached is not None else _process(source, settings, profile, key, ocr)
+        payload = cached if cached is not None else _process(source, settings, profile, key, ocr, images)
         record["issues"] = payload["issues"]
+        if payload.get("images"):
+            record["images"] = [
+                {key: value for key, value in entry.items() if key != "cache_hit"} if cached else entry
+                for entry in payload["images"]
+            ]
         if _has_errors(record["issues"]):
             record["status"] = "failed"
             return record, None
 
         if settings.archive_originals:
             publish.archive_original(source.path, settings.output_dir / archive, source.file_hash)
-        if cached is None:
+        retry_images = images is not None and images.mode != "warn" and any(
+            entry["review_status"] == "unprocessed" for entry in record.get("images", [])
+        )
+        if cached is None and not retry_images:
             publish.write_cached(settings.output_dir, key, payload)
         record["status"] = "skipped" if cached else "processed"
         record["parents"] = len(payload["parents"])
@@ -224,10 +254,21 @@ def _process_run(settings: Settings, report: dict, *, plan: bool, retry_ids: set
             _remember_sources(root, prior, sources)
 
         ocr = None if plan else build_ocr(settings.ocr)
+        images = ImageProcessor(load_multimodal(settings.multimodal), root)
+        report["multimodal_runtime"] = images.stats
+        source_hashes = {source.doc_id: source.file_hash for source in sources}
+        changed_images = {
+            metadata["doc_id"] for metadata in active if metadata.get("multimodal_reviewed") and (
+                not images.active or metadata.get("multimodal_policy") != images.policy
+                or source_hashes.get(metadata["doc_id"]) != metadata["file_hash"]
+            )
+        }
+        if changed_images and not plan:
+            publish.block_serving(root, unsafe | explicitly_retired | changed_images)
         documents, parents, children = [], [], []
         for source in sorted(sources, key=lambda item: (item.doc_id, item.relative_path)):
             record, payload = _handle_source(
-                source, settings, ocr, today, plan=plan, force=source.doc_id in retry_ids,
+                source, settings, ocr, today, plan=plan, force=source.doc_id in retry_ids, images=images,
             )
             report["sources"].append(record)
             LOG.info("%s %s", record["status"], source.doc_id)
@@ -253,6 +294,7 @@ def _process_run(settings: Settings, report: dict, *, plan: bool, retry_ids: set
 
 
 def run(settings: Settings, *, plan: bool = False, retry_ids: set[str] | None = None) -> dict:
+    start = monotonic()
     now = datetime.now(timezone.utc)
     report = {
         "run_id": f"{now:%Y%m%dT%H%M%SZ}-{uuid4().hex[:12]}",
@@ -264,15 +306,16 @@ def run(settings: Settings, *, plan: bool = False, retry_ids: set[str] | None = 
     else:
         with publish.writer_lock(settings.output_dir):
             _process_run(settings, report, plan=False, retry_ids=retry_ids or set())
-            _summarize(report)
+            _summarize(report, start)
             report_file = settings.output_dir / "runs" / report["run_id"] / "processing_report.json"
             report["report_file"] = str(report_file)
             publish.write_json(report_file, report)
-    _summarize(report)
+    if plan:
+        _summarize(report, start)
     return report
 
 
-def _summarize(report: dict):
+def _summarize(report: dict, start: float):
     counts = {}
     for record in report["sources"]:
         status = record["status"]
@@ -281,3 +324,27 @@ def _summarize(report: dict):
     report["ok"] = not _has_errors(report["issues"]) and not any(
         _has_errors(record["issues"]) for record in report["sources"]
     )
+
+    entries = [entry for record in report["sources"] for entry in record.get("images", [])]
+    runtime = report.pop("multimodal_runtime", {})
+    missing_usage = runtime.get("api_calls_without_token_usage", 0)
+    report["statistics"] = {
+        "scanned_files": len(report["sources"]),
+        "successful_files": counts.get("processed", 0) + counts.get("skipped", 0),
+        "failed_files": counts.get("failed", 0),
+        "images": len(entries),
+        "ocr_images": sum(entry.get("extraction_method") == "ocr" for entry in entries),
+        "vlm_images": sum(entry.get("extraction_method") == "vlm" for entry in entries),
+        "image_cache_hits": runtime.get("image_cache_hits", 0),
+        "unprocessed_images": sum(entry["review_status"] == "unprocessed" for entry in entries),
+        "pending_review_images": sum(entry["review_status"] == "pending" for entry in entries),
+        "parent_chunks": sum(record.get("parents", 0) for record in report["sources"]),
+        "child_chunks": sum(record.get("children", 0) for record in report["sources"]),
+        "api_calls": runtime.get("api_calls", 0),
+        "known_tokens": runtime.get("token_total", 0),
+        "total_tokens": None if missing_usage else runtime.get("token_total", 0),
+        "api_calls_without_token_usage": missing_usage,
+        "api_seconds": round(runtime.get("api_seconds", 0), 4),
+        "ocr_attempts": runtime.get("ocr_attempts", 0),
+        "elapsed_seconds": round(monotonic() - start, 4),
+    }

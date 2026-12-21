@@ -9,7 +9,7 @@ import csv
 import re
 import subprocess
 
-from ..models import Issue, ParsedBlock, ParsedDocument
+from ..models import ImageAsset, Issue, ParsedBlock, ParsedDocument
 from .text import TABLE_CAPTION, TABLE_NOTE
 
 
@@ -33,9 +33,12 @@ class TesseractOCR:
     def recognize(self, page, *, page_number: int) -> OCRPage:
         stream = BytesIO()
         page.to_image(resolution=self.resolution).original.save(stream, format="PNG")
+        return self.recognize_png(stream.getvalue())
+
+    def recognize_png(self, data: bytes) -> OCRPage:
         result = subprocess.run(
             [self.binary, "stdin", "stdout", "-l", self.language, "tsv"],
-            input=stream.getvalue(), capture_output=True, check=True, timeout=self.timeout,
+            input=data, capture_output=True, check=True, timeout=self.timeout,
         )
         lines = {}
         confidences = []
@@ -277,7 +280,53 @@ def _native_region(page, page_number, heading_levels, heading_patterns, options,
     return blocks, heading_levels, table_offset
 
 
-def parse_pdf(path: Path, options: dict, *, ocr: OCR | None) -> ParsedDocument:
+def _render_asset(page, number, bbox, headings, resolution, image_index, *, native, extract=True):
+    from PIL import ImageDraw
+
+    location = _source(number, bbox, image=image_index,
+                       layout="mixed" if native else "scan")
+    if not extract:
+        return ImageAsset(None, location, headings)
+    try:
+        cropped = page.crop(bbox, strict=False)
+        if cropped.width * cropped.height * (resolution / 72) ** 2 > 24_000_000:
+            return ImageAsset(None, location, headings)
+        raster = cropped.to_image(resolution=resolution).original
+        if native:
+            # Exclude native text from the input raster so it does not become
+            # duplicate OCR or VLM evidence in a mixed page.
+            draw = ImageDraw.Draw(raster)
+            sx = raster.width / cropped.width
+            sy = raster.height / cropped.height
+            for char in cropped.chars:
+                if char["text"].strip():
+                    left, top, right, bottom = _page_bbox(char)
+                    draw.rectangle(((left - bbox[0]) * sx, (top - bbox[1]) * sy,
+                                    (right - bbox[0]) * sx, (bottom - bbox[1]) * sy), fill="white")
+        stream = BytesIO()
+        raster.save(stream, format="PNG")
+        return ImageAsset(stream.getvalue(), location, headings)
+    except Exception:
+        return ImageAsset(None, location, headings)
+
+
+def _mixed_images(page, number, headings, resolution, extract):
+    boxes = set()
+    for image in page.images:
+        x0, top, x1, bottom = _page_bbox(image)
+        box = (max(x0, page.bbox[0]), max(top, page.bbox[1]),
+               min(x1, page.bbox[2]), min(bottom, page.bbox[3]))
+        if box[0] < box[2] and box[1] < box[3]:
+            boxes.add(box)
+        else:
+            # Retain a locator for an object that cannot be cropped.
+            boxes.add((x0, top, x1, bottom))
+    for index, box in enumerate(sorted(boxes, key=lambda box: (box[1], box[0], box)), 1):
+        yield _render_asset(page, number, box, headings, resolution, index, native=True, extract=extract)
+
+
+def parse_pdf(path: Path, options: dict, *, ocr: OCR | None,
+              collect_images: bool = False, image_resolution: int = 150, extract_image_data: bool = True) -> ParsedDocument:
     import pdfplumber
     from pdfminer.pdfdocument import PDFPasswordIncorrect
     from pdfminer.pdfparser import PDFSyntaxError
@@ -285,6 +334,7 @@ def parse_pdf(path: Path, options: dict, *, ocr: OCR | None) -> ParsedDocument:
     issues = []
     blocks = []
     heading_levels = {}
+    images = []
     file_hash = None
     try:
         heading_patterns = [re.compile(pattern) for pattern in options.get("heading_patterns", [])]
@@ -297,7 +347,12 @@ def parse_pdf(path: Path, options: dict, *, ocr: OCR | None) -> ParsedDocument:
                     native_count < options.get("minimum_native_chars", 1)
                     or native_count < 40 and _image_dominates(page)
                 )
-                if needs_ocr and (page.images or native_count):
+                if collect_images and native_count >= options.get("minimum_native_chars", 1) and native_count:
+                    needs_ocr = False
+                if collect_images and needs_ocr and (page.images or native_count or page.rects or page.curves or page.lines):
+                    images.append(_render_asset(page, page_number, page.bbox,
+                                                tuple(heading_levels.values()), image_resolution, 1, native=False, extract=extract_image_data))
+                elif needs_ocr and (page.images or native_count):
                     if ocr is not None and file_hash is None:
                         position = source.tell()
                         source.seek(0)
@@ -321,7 +376,10 @@ def parse_pdf(path: Path, options: dict, *, ocr: OCR | None) -> ParsedDocument:
                             region, page_number, heading_levels, heading_patterns, options, issues, table_offset,
                         )
                         blocks.extend(page_blocks)
+                    if collect_images:
+                        images.extend(_mixed_images(page, page_number, tuple(heading_levels.values()),
+                                                    image_resolution, extract_image_data))
                 page.close()
     except (OSError, TypeError, ValueError, PDFPasswordIncorrect, PDFSyntaxError, re.error) as exc:
         issues.append(Issue("pdf_read_failed", f"Reading PDF failed ({type(exc).__name__})."))
-    return ParsedDocument(blocks, issues)
+    return ParsedDocument(blocks, issues, images)

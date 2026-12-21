@@ -179,13 +179,13 @@ def publish_snapshot(root: Path, documents: list[dict], parents: list[dict], chi
     return snapshot_id
 
 
-def read_cached(root: Path, key: str) -> dict | None:
+def read_cached(root: Path, key: str, *, required=("document", "parents", "children", "issues")) -> dict | None:
     file = root / "cache" / f"{key}.json"
     try:
         item = read_json(file)
         payload = item["payload"]
         if item["sha256"] == digest(canonical_json(payload)) and all(
-            field in payload for field in ("document", "parents", "children", "issues")
+            field in payload for field in required
         ):
             return payload
     except (OSError, KeyError, TypeError, ValueError):

@@ -1,0 +1,49 @@
+# Save as config/ingestion.multimodal.local.toml. Paths are relative to this file.
+[ingestion]
+raw_dir = "../data/raw"
+output_dir = "../data/ingestion"
+approve_unlisted = false
+archive_originals = false
+
+[documents."mixed.docx"]
+approval_status = "approved"
+
+[documents."mixed.docx".metadata]
+external_api_approved = false
+
+[multimodal]
+enabled = true
+mode = "warn"
+extract_images = true
+cache_enabled = true
+max_images_per_run = 100
+max_image_dimension = 1600
+pdf_resolution = 150
+failure_policy = "warning"
+
+[multimodal.ocr]
+enabled = false
+engine = "tesseract"
+language = "chi_sim+eng"
+binary = "tesseract"
+timeout = 90
+version = ""
+minimum_confidence = 0.85
+
+[multimodal.vlm]
+enabled = false
+provider = "openai_compatible"
+endpoint_scope = "external"
+model_version = ""
+timeout = 60
+max_retries = 2
+concurrency = 2
+
+[multimodal.auto]
+min_ocr_chars = 30
+diagram_min_aspect_ratio = 0.0
+vlm_fallback = false
+
+[multimodal.review.approved]
+# Copy each reviewed image_id and review_digest from the report.
+# "IMG_<64 hex>" = "<64 hex>"

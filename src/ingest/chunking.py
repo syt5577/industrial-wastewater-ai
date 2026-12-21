@@ -298,7 +298,9 @@ def make_chunks(source: SourceFile, blocks: list[ParsedBlock], options: dict) ->
 
     parents, children, issues = [], [], []
     headings = {}
-    for heading, section in groupby(blocks, key=_section_heading):
+    image_blocks = [block for block in blocks if block.image is not None]
+    native_blocks = (block for block in blocks if block.image is None)
+    for heading, section in groupby(native_blocks, key=_section_heading):
         material = []
         for block in section:
             if block.kind == "heading":
@@ -347,6 +349,22 @@ def make_chunks(source: SourceFile, blocks: list[ParsedBlock], options: dict) ->
                 parents.append(parent)
                 children.extend(_record(source, heading, "text", part.text, part.spans, heading_spans=heading_spans,
                                         parent_id=parent["metadata"]["parent_id"]) for part in child_parts)
+
+    # Reviewed image evidence may attach to its section's native parent.
+    # For a section with only images, create a dedicated parent.
+    section_parents = {}
+    for parent in parents:
+        section_parents.setdefault(tuple(parent["metadata"]["heading_path"]), parent)
+    for block in image_blocks:
+        parent = section_parents.get(block.heading_path)
+        if parent is None:
+            parent = _record(source, block.heading_path, "image", block.text, block.source_spans)
+            parent["metadata"].update(block.image)
+            parents.append(parent)
+        child = _record(source, block.heading_path, "image", block.text, block.source_spans,
+                        parent_id=parent["metadata"]["parent_id"])
+        child["metadata"].update(block.image)
+        children.append(child)
 
     for child in children:
         metadata = child["metadata"]
