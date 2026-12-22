@@ -220,7 +220,10 @@ def _table_text(table: dict, rows: list[list[dict]]) -> str:
 
 
 def _table_spans(table: dict, rows: list[list[dict]], fallback: tuple[dict, ...]) -> list[dict]:
-    cells = [cell.get("source") for row in (*table["header_rows"], *rows) for cell in row]
+    cells = [
+        span for row in (*table["header_rows"], *rows) for cell in row
+        for span in (cell.get("source"), *cell.get("text_box_spans", ()))
+    ]
     context_spans = []
     for item in (*table.get("introductions", []), *table.get("notes", [])):
         if isinstance(item, dict):

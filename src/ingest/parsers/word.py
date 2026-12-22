@@ -7,6 +7,7 @@ from zipfile import BadZipFile
 
 from ..models import ImageAsset, Issue, ParsedBlock, ParsedDocument
 from .text import TABLE_CAPTION, TABLE_NOTE
+from .word_textbox import is_textbox_drawing, read_textboxes
 
 
 WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -96,7 +97,6 @@ def _read_notes(element, source, notes_by_id, issues) -> list[dict]:
 
 def _unsupported_content(element, source: dict, issues: list[Issue]) -> None:
     unsupported = {
-        "txbxContent": "text box",
         "ins": "unresolved tracked insertion",
         "del": "unresolved tracked deletion",
         "moveFrom": "unresolved tracked move",
@@ -127,9 +127,18 @@ def _table_options(options: dict) -> dict[int, dict]:
     return result
 
 
+def _drawings(element):
+    return (node for node in element.iter() if node.tag in {_word("drawing"), _word("pict")})
+
+
+def _has_other_drawing(element):
+    return any(node.tag == _word("drawing") and not is_textbox_drawing(node) for node in _drawings(element))
+
+
 def _collect_drawings(element, part, source, headings, images, context=(), *, extract=True):
-    drawings = [node for node in element.iter() if node.tag in {_word("drawing"), _word("pict")}]
-    for drawing_index, drawing in enumerate(drawings, 1):
+    for drawing_index, drawing in enumerate(_drawings(element), 1):
+        if is_textbox_drawing(drawing):
+            continue
         modern = "{http://schemas.openxmlformats.org/drawingml/2006/main}blip"
         legacy = "{urn:schemas-microsoft-com:vml}imagedata"
         relationship = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -168,9 +177,14 @@ def _nearby_text(elements, index, paragraph_type, document):
     return tuple(text)
 
 
+def _has_unreadable_table_box(issues, table_number):
+    return any(issue.code == "docx_textbox_unreadable" and issue.severity == "warning"
+               and (issue.location or {}).get("table") == table_number for issue in issues)
+
+
 def _read_table(
     table, table_number: int, block_number: int, headings: tuple[str, ...],
-    config: dict, notes_by_id: dict, issues: list[Issue], images=None, context=(), extract_image_data=True,
+    config: dict, notes_by_id: dict, issues: list[Issue], images=None, context=(), extract_image_data=True, warn_textboxes=False,
 ) -> ParsedBlock:
     row_count = len(table.rows)
     source = {"kind": "docx", "table": table_number, "block": block_number,
@@ -227,13 +241,23 @@ def _read_table(
                     for number, paragraph in enumerate(cell.paragraphs, 1):
                         _collect_drawings(paragraph._p, cell.part, {**location, "cell_paragraph": number},
                                           headings, images, (*context, *cell_context), extract=extract_image_data)
-                elif next(cell._tc.iter(_word("drawing")), None) is not None:
+                elif _has_other_drawing(cell._tc):
                     issues.append(Issue("docx_drawing", "Word drawing content requires review.", location=location))
+                boxes = [
+                    box
+                    for number, paragraph in enumerate(cell.paragraphs, 1)
+                    for box in read_textboxes(paragraph._p, {**location, "cell_paragraph": number},
+                                              issues, warn=warn_textboxes)
+                ]
+                if boxes:
+                    entry["text"] = "\n".join(filter(None, [entry["text"], *(box["text"] for box in boxes)]))
+                    entry["text_box_spans"] = [box["source"] for box in boxes]
                 notes.extend(_read_notes(cell._tc, location, notes_by_id, issues))
             cells.append(entry)
         rows.append(cells)
     if not any(cell["text"].strip() for row in rows for cell in row) and not (
-        images is not None and any(asset.source.get("table") == table_number for asset in images)
+        (images is not None and any(asset.source.get("table") == table_number for asset in images))
+        or _has_unreadable_table_box(issues, table_number)
     ):
         issues.append(Issue("docx_empty_table", "Word table has no extractable cell text.", location=source))
 
@@ -255,7 +279,7 @@ def _is_caption(paragraph, text: str) -> bool:
 
 
 def parse_docx(path: Path, options: dict, *, collect_images: bool = False,
-               extract_image_data: bool = True) -> ParsedDocument:
+               extract_image_data: bool = True, warn_textboxes: bool = False) -> ParsedDocument:
     from docx import Document
     from docx.opc.exceptions import PackageNotFoundError
     from docx.table import Table
@@ -266,14 +290,14 @@ def parse_docx(path: Path, options: dict, *, collect_images: bool = False,
         with path.open("rb") as source:
             document = Document(source)
         notes_by_id = _load_notes(document)
-        return _parse_body(document, options, notes_by_id, Paragraph, Table, collect_images, extract_image_data)
+        return _parse_body(document, options, notes_by_id, Paragraph, Table, collect_images, extract_image_data, warn_textboxes)
     except (OSError, KeyError, TypeError, ValueError, BadZipFile, PackageNotFoundError,
             ElementTree.ParseError, XMLSyntaxError) as exc:
         return ParsedDocument([], [Issue("docx_read_failed", f"Reading Word failed ({type(exc).__name__}).")])
 
 
 def _parse_body(document, options, notes_by_id, paragraph_type, table_type,
-                collect_images=False, extract_image_data=True) -> ParsedDocument:
+                collect_images=False, extract_image_data=True, warn_textboxes=False) -> ParsedDocument:
     blocks = []
     issues = []
     heading_levels = {}
@@ -297,7 +321,7 @@ def _parse_body(document, options, notes_by_id, paragraph_type, table_type,
             table = table_type(element, document)
             block = _read_table(table, table_number, block_number, headings, config, notes_by_id, issues, images,
                                 _nearby_text(elements, block_number - 1, paragraph_type, document) if collect_images else (),
-                                extract_image_data)
+                                extract_image_data, warn_textboxes)
             if last_caption is not None:
                 title, location = last_caption
                 if not config.get("title"):
@@ -305,7 +329,8 @@ def _parse_body(document, options, notes_by_id, paragraph_type, table_type,
                     block.table["title_source"] = location
                 block = ParsedBlock("table", block.text, headings, (location,) + block.source_spans, block.table, True)
             image_only_body = (
-                collect_images and any(asset.source.get("table") == table_number for asset in images)
+                ((collect_images and any(asset.source.get("table") == table_number for asset in images))
+                 or _has_unreadable_table_box(issues, table_number))
                 and not any(cell["text"].strip() for row in block.table["rows"] for cell in row)
             )
             if image_only_body:
@@ -337,21 +362,31 @@ def _parse_body(document, options, notes_by_id, paragraph_type, table_type,
             )
             _collect_drawings(element, paragraph.part, source, image_headings, images,
                               (*context, text[:1500]), extract=extract_image_data)
-        if not text:
-            if images is None and next(element.iter(_word("drawing")), None) is not None:
-                issues.append(Issue("docx_image_without_text", "Word drawing has no extractable body text.",
-                                    location=source))
+        boxes = read_textboxes(element, source, issues, warn=warn_textboxes)
+        if not text and images is None and _has_other_drawing(element):
+            issues.append(Issue("docx_image_without_text", "Word drawing has no extractable body text.",
+                                location=source))
+        if not text and not boxes:
             continue
-        if images is None and next(element.iter(_word("drawing")), None) is not None:
+        if text and images is None and _has_other_drawing(element):
             issues.append(Issue("docx_drawing", "Word drawing content requires review.", location=source))
 
         notes = _read_notes(element, source, notes_by_id, issues)
-        data_text = "\n".join([text] + [note["text"] for note in notes])
+        data_text = "\n".join(filter(None, [text, *(note["text"] for note in notes)]))
         spans = (source,) + tuple(note["source"] for note in notes)
         if level is not None:
             heading_levels = {key: value for key, value in heading_levels.items() if key < level}
             heading_levels[level] = text
-            blocks.append(ParsedBlock("heading", data_text, tuple(heading_levels.values()), spans))
+            section = tuple(heading_levels.values())
+            blocks.append(ParsedBlock("heading", data_text, section, spans))
+            if boxes:
+                blocks.append(ParsedBlock("paragraph", "\n".join(box["text"] for box in boxes),
+                                          section, tuple(box["source"] for box in boxes), protected=True))
+        elif boxes:
+            # Keep the anchor paragraph and its figures together, before the next body block.
+            body = "\n".join(filter(None, [data_text, *(box["text"] for box in boxes)]))
+            blocks.append(ParsedBlock("paragraph", body, headings,
+                                      spans + tuple(box["source"] for box in boxes), protected=True))
         elif blocks and blocks[-1].kind == "table" and TABLE_NOTE.match(text):
             table = blocks.pop()
             table.table["notes"].extend([{"text": text, "source": source}, *notes])

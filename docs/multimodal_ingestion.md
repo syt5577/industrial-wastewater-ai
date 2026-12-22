@@ -105,3 +105,9 @@ flowchart TD
 | `src/ingest/{chunking,validate}.py`、`src/loader.py` | 生成图片父子块并在发布和加载两处验证复核状态 |
 | `config/ingestion.multimodal.example.toml`、`.gitignore` | 可复制示例和本地文件忽略规则 |
 | `scripts/generate_multimodal_samples.py`、`tests/ingestion/test_multimodal.py` | 合成输入、故障与回归用例 |
+
+### Word 文本框
+
+Word 的原生文本框文字直接参与切片，沿用所在章节和正文段落位置。表格中的文字保留所在格子及格内段落编号。Word 兼容分支表示同一个文本框时只记录一次。分支内容冲突、没有可读文字或存在无法可靠保留的格式时，报告会给出 `docx_textbox_unreadable` 和 `text_box` 序号，供打开原件复核。启用 `warn` 时，这类问题标为警告，保留正常正文并设置 `content_incomplete = true`。严格模式仍会阻断。可读文本框继续受原有分块保护和长度校验约束。
+
+保持现有 TOML 设置，再运行 `python -m src.ingest run --config config/ingestion.multimodal.local.toml`。DOCX 解析修订号会让之前的 DOCX 文档缓存自动失效。查看 `processing_report.json` 中的文本框位置，并在新快照的父子块中核对技术数值、单位与适用段落。

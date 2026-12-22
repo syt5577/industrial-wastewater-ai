@@ -22,6 +22,7 @@ from .validate import validate_corpus
 
 LOG = logging.getLogger(__name__)
 PIPELINE_VERSION = 1
+DOCX_PARSER_REVISION = 2
 PARSER_PACKAGES = {"docx": "python-docx", "xlsx": "openpyxl", "pdf": "pdfplumber"}
 
 
@@ -76,6 +77,7 @@ def _processing_key(source: SourceFile, settings: Settings, profile: dict, parse
         "metadata": source.metadata,
         "parser_profile": profile,
         "parser_version": parser_version,
+        **({"docx_parser_revision": DOCX_PARSER_REVISION} if source.path.suffix.lower() == ".docx" else {}),
         "ocr": settings.ocr if source.path.suffix.lower() == ".pdf" else {},
         "chunking": settings.chunking,
         "legacy_chunks": source.legacy_chunks,
@@ -98,11 +100,16 @@ def _process(source: SourceFile, settings: Settings, profile: dict, key: str, oc
     parse_options = {
         "collect_images": True, "image_resolution": images.options["pdf_resolution"],
         "extract_image_data": images.options["extract_images"],
+        "warn_textboxes": images.mode == "warn",
     } if include_images else {}
     parsed = parse(source.path, profile, ocr=ocr, **parse_options)
     issues = [asdict(issue) for issue in parsed.issues]
     image_records = []
     blocks = parsed.blocks
+    incomplete_textboxes = any(issue.code == "docx_textbox_unreadable" and issue.severity == "warning"
+                                for issue in parsed.issues)
+    if incomplete_textboxes:
+        source.metadata["content_incomplete"] = True
     if hash_file(source.path) != source.file_hash:
         return {"issues": [*issues, asdict(Issue("SOURCE_CHANGED", "source changed during processing"))]}
     if include_images and parsed.images:
@@ -111,7 +118,7 @@ def _process(source: SourceFile, settings: Settings, profile: dict, key: str, oc
         else:
             image_blocks, image_records, image_issues = images.process(source, parsed.images)
             issues.extend(asdict(issue) for issue in image_issues)
-            source.metadata["content_incomplete"] = len(image_blocks) != len(image_records)
+            source.metadata["content_incomplete"] = incomplete_textboxes or len(image_blocks) != len(image_records)
             source.metadata["multimodal_reviewed"] = bool(image_blocks)
             source.metadata["multimodal_policy"] = images.policy
             blocks = [*blocks, *image_blocks]
