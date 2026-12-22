@@ -111,6 +111,8 @@ def _record(source: SourceFile, heading: tuple[str, ...], kind: str, text: str, 
     record = {"page_content": content, "metadata": metadata}
     if table is not None:
         record["table"] = table
+        if table.get("caption"):
+            metadata["table_caption"] = table["caption"]
     return record
 
 
@@ -213,6 +215,9 @@ def _table_text(table: dict, rows: list[list[dict]]) -> str:
     lines = [text for line in table.get("introductions", []) if (text := _note_text(line))]
     if title:
         lines.append(title)
+    caption = table.get("caption")
+    if caption and caption != title:
+        lines.append(caption)
     lines.extend(_row_text(row) for row in table["header_rows"])
     lines.extend(_row_text(row) for row in rows)
     lines.extend(text for note in table.get("notes", []) if (text := _note_text(note)))

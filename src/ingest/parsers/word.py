@@ -7,11 +7,18 @@ from zipfile import BadZipFile
 
 from ..models import ImageAsset, Issue, ParsedBlock, ParsedDocument
 from .text import TABLE_CAPTION, TABLE_NOTE
+from .word_toc import classify_toc
 from .word_textbox import is_textbox_drawing, read_textboxes
 
 
 WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 MATH_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+BUSINESS_CAPTION = re.compile(
+    r"^(?:[（(][0-9一二三四五六七八九十]+[）)]\s*)?"
+    r"[\w、/（）()·－-]{3,50}?(?:进、出水|进水|出水|水质|运行|工艺|设备)"
+    r"(?:质量)?(?:控制)?(?:指标|标准|参数|限值|条件)(?:表)?$"
+)
+CAPTION_PROSE = re.compile(r"必须|应当|不得|需要|符合|执行|按照|参见|见下|规定|要求|满足|详见|采用")
 HEADING_STYLE = re.compile(r"(?:heading\s*|标题\s*)([1-9])$", re.I)
 
 
@@ -275,7 +282,11 @@ def _read_table(
 
 def _is_caption(paragraph, text: str) -> bool:
     style = paragraph.style.name if paragraph.style is not None else ""
-    return style.casefold() in {"caption", "题注"} or bool(TABLE_CAPTION.match(text))
+    return (
+        "\n" not in text and "\t" not in text and len(text) <= 100
+        and (style.casefold() in {"caption", "题注"} or bool(TABLE_CAPTION.match(text))
+             or bool(BUSINESS_CAPTION.fullmatch(text) and not CAPTION_PROSE.search(text)))
+    )
 
 
 def parse_docx(path: Path, options: dict, *, collect_images: bool = False,
@@ -313,8 +324,13 @@ def _parse_body(document, options, notes_by_id, paragraph_type, table_type,
 
     images = [] if collect_images else None
     elements = list(document.element.body)
+    toc_blocks, toc_without_heading, toc_issues = classify_toc(elements, document, paragraph_type)
+    issues.extend(toc_issues)
     for block_number, element in enumerate(elements, 1):
         headings = tuple(heading_levels.values())
+        if block_number - 1 in toc_blocks:
+            paragraph_number += element.tag == _word("p")
+            continue
         if element.tag == _word("tbl"):
             table_number += 1
             config = table_options.get(table_number, {})
@@ -322,11 +338,12 @@ def _parse_body(document, options, notes_by_id, paragraph_type, table_type,
             block = _read_table(table, table_number, block_number, headings, config, notes_by_id, issues, images,
                                 _nearby_text(elements, block_number - 1, paragraph_type, document) if collect_images else (),
                                 extract_image_data, warn_textboxes)
-            if last_caption is not None:
+            if last_caption is not None and last_caption[1]["block"] == block_number - 1:
                 title, location = last_caption
+                block.table["caption"] = title
+                block.table["title_source"] = location
                 if not config.get("title"):
                     block.table["title"] = title
-                    block.table["title_source"] = location
                 block = ParsedBlock("table", block.text, headings, (location,) + block.source_spans, block.table, True)
             image_only_body = (
                 ((collect_images and any(asset.source.get("table") == table_number for asset in images))
@@ -336,8 +353,10 @@ def _parse_body(document, options, notes_by_id, paragraph_type, table_type,
             if image_only_body:
                 headers = "\n".join(" | ".join(cell["text"] for cell in row)
                                     for row in block.table["header_rows"]).strip()
-                if headers:
-                    blocks.append(ParsedBlock("paragraph", headers, headings, block.source_spans))
+                heading_text = block.table.get("caption")
+                if headers or heading_text:
+                    blocks.append(ParsedBlock("paragraph", "\n".join(filter(None, [heading_text, headers])),
+                                              headings, block.source_spans))
             else:
                 blocks.append(block)
             last_caption = None
@@ -354,6 +373,8 @@ def _parse_body(document, options, notes_by_id, paragraph_type, table_type,
         _unsupported_content(element, source, issues)
         text = paragraph.text.strip()
         level, numbering = _format_paragraph(paragraph, heading_styles) if text else (None, None)
+        if block_number - 1 in toc_without_heading:
+            level = None
         if images is not None:
             context = _nearby_text(elements, block_number - 1, paragraph_type, document)
             image_headings = (
@@ -374,6 +395,11 @@ def _parse_body(document, options, notes_by_id, paragraph_type, table_type,
         notes = _read_notes(element, source, notes_by_id, issues)
         data_text = "\n".join(filter(None, [text, *(note["text"] for note in notes)]))
         spans = (source,) + tuple(note["source"] for note in notes)
+        if (level is None and not boxes and not notes and not _has_other_drawing(element)
+                and block_number < len(elements) and elements[block_number].tag == _word("tbl")
+                and _is_caption(paragraph, text)):
+            last_caption = (text, source)
+            continue
         if level is not None:
             heading_levels = {key: value for key, value in heading_levels.items() if key < level}
             heading_levels[level] = text
@@ -402,7 +428,7 @@ def _parse_body(document, options, notes_by_id, paragraph_type, table_type,
                 blocks.append(ParsedBlock("list", data_text, headings, spans, protected=True))
         else:
             blocks.append(ParsedBlock("paragraph", data_text, headings, spans, protected=bool(notes)))
-        last_caption = (text, source) if _is_caption(paragraph, text) else None
+        last_caption = None
 
     for table in table_options:
         if table > table_number:

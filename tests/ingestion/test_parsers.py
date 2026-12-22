@@ -74,8 +74,10 @@ def test_word_body_order_headers_and_merged_source(tmp_path):
     parsed = parse(path, {})
 
     assert not parsed.issues
-    assert [block.kind for block in parsed.blocks] == ["heading", "heading", "paragraph", "table", "paragraph"]
-    table = parsed.blocks[3]
+    assert [block.kind for block in parsed.blocks] == ["heading", "heading", "table", "paragraph"]
+    table = parsed.blocks[2]
+    assert table.table["caption"] == "表 1 水质"
+    assert table.table["title_source"]["paragraph"] == 3
     assert table.heading_path == ("设备规程", "接收检查")
     assert table.table["title"] == "表 1 水质"
     assert len(table.table["header_rows"]) == 1

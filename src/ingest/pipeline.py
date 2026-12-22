@@ -22,7 +22,8 @@ from .validate import validate_corpus
 
 LOG = logging.getLogger(__name__)
 PIPELINE_VERSION = 1
-DOCX_PARSER_REVISION = 2
+DOCX_PARSER_REVISION = 3
+TABLE_PARSER_REVISION = 2
 PARSER_PACKAGES = {"docx": "python-docx", "xlsx": "openpyxl", "pdf": "pdfplumber"}
 
 
@@ -78,6 +79,8 @@ def _processing_key(source: SourceFile, settings: Settings, profile: dict, parse
         "parser_profile": profile,
         "parser_version": parser_version,
         **({"docx_parser_revision": DOCX_PARSER_REVISION} if source.path.suffix.lower() == ".docx" else {}),
+        **({"table_parser_revision": TABLE_PARSER_REVISION}
+           if source.path.suffix.lower() in {".pdf", ".xlsx"} else {}),
         "ocr": settings.ocr if source.path.suffix.lower() == ".pdf" else {},
         "chunking": settings.chunking,
         "legacy_chunks": source.legacy_chunks,
@@ -333,12 +336,16 @@ def _summarize(report: dict, start: float):
     )
 
     entries = [entry for record in report["sources"] for entry in record.get("images", [])]
+    source_issues = [issue for record in report["sources"] for issue in record["issues"]]
     runtime = report.pop("multimodal_runtime", {})
     missing_usage = runtime.get("api_calls_without_token_usage", 0)
     report["statistics"] = {
         "scanned_files": len(report["sources"]),
         "successful_files": counts.get("processed", 0) + counts.get("skipped", 0),
         "failed_files": counts.get("failed", 0),
+        "docx_toc_removed_blocks": sum(issue["location"]["count"]
+                                       for issue in source_issues if issue["code"] == "docx_toc_removed"),
+        "docx_toc_uncertain_groups": sum(issue["code"] == "docx_toc_uncertain" for issue in source_issues),
         "images": len(entries),
         "ocr_images": sum(entry.get("extraction_method") == "ocr" for entry in entries),
         "vlm_images": sum(entry.get("extraction_method") == "vlm" for entry in entries),

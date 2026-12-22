@@ -9,6 +9,7 @@ from xml.etree import ElementTree
 from zipfile import BadZipFile
 
 from ..models import Issue, ParsedBlock, ParsedDocument
+from .table_headers import likely_single_header
 
 
 SIMPLE_FORMAT = re.compile(r'^[#0]+(?:\.([0#]+))?(?:(%)|\s*"([^"]+)")?$')
@@ -118,7 +119,15 @@ def _parse_workbook(workbook, options: dict, cell_range, read_cache) -> ParsedDo
                 issues.append(Issue("xlsx_region_too_large", "Range exceeds ingestion limits.",
                                     location=_source(sheet.title, region.coord)))
                 continue
-            header_count = rule.get("header_rows", options.get("header_rows", 1))
+            header_count = rule.get("header_rows", options.get("header_rows"))
+            if "header_rows" not in rule and "header_rows" not in options:
+                first = next(sheet.iter_rows(min_row=region.min_row, max_row=region.min_row,
+                                             min_col=region.min_col, max_col=region.max_col, values_only=True))
+                header_count = int(likely_single_header(first, has_body=region.size["rows"] > 1))
+                if not header_count:
+                    issues.append(Issue("xlsx_table_header_unconfirmed",
+                                        "Workbook header not confirmed; all rows retained as data.",
+                                        "warning", _source(sheet.title, region.coord)))
             if type(header_count) is not int or not 0 <= header_count < region.size["rows"]:
                 issues.append(Issue("xlsx_header_rows", "header_rows leaves no valid data rows.",
                                     location=_source(sheet.title, region.coord)))

@@ -11,6 +11,7 @@ import subprocess
 
 from ..models import ImageAsset, Issue, ParsedBlock, ParsedDocument
 from .text import TABLE_CAPTION, TABLE_NOTE
+from .table_headers import likely_single_header
 
 
 @dataclass(frozen=True)
@@ -158,7 +159,13 @@ def _looks_multicolumn(lines: list[dict], bbox: tuple) -> bool:
 def _read_table(table, page_number, table_number, headings, options, issues):
     source = _source(page_number, table.bbox, table=table_number, extraction_method="native")
     values = table.extract()
-    header_count = options.get("table_header_rows", 1)
+    header_count = options.get("table_header_rows")
+    if "table_header_rows" not in options:
+        header_count = int(bool(values) and likely_single_header(values[0], has_body=len(values) > 1))
+        if not header_count:
+            issues.append(Issue("pdf_table_header_unconfirmed",
+                                "PDF table header not confirmed; all rows retained as data.",
+                                "warning", source))
     if type(header_count) is not int or not 0 <= header_count < len(values):
         issues.append(Issue("pdf_table_header_rows", "Detected PDF table has no valid header/data layout.",
                             location=source))
