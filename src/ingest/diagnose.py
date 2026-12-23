@@ -39,7 +39,10 @@ LOCATION_FIELDS = {
     "needs_ocr", "text_box", "line_start", "line_end", "source_relpath", "doc_id", "count", "header_rows", "rows",
     "source_anchor", "chunk_id", "path", "paths", "inventory_path",
 }
-OVERFLOW_FIELDS = {"actual_chars", "max_chars", "content_type", "heading_path", "table_char_counts"}
+OVERFLOW_FIELDS = {
+    "actual_chars", "max_chars", "content_type", "heading_path", "table_char_counts",
+    "table_source", "table_rows", "protected_row_groups", "table_overflow_reason",
+}
 SPAN_FIELDS = LOCATION_FIELDS | {
     "block_char_start", "block_char_end", "numbering", "note_kind", "note_id",
     "image", "image_id", "drawing", "extraction_method", "paragraph_index", "table_index",

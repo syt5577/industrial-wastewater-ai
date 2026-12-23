@@ -23,6 +23,7 @@ from .validate import validate_corpus
 
 LOG = logging.getLogger(__name__)
 PIPELINE_VERSION = 1
+CHUNKING_REVISION = 2
 DOCX_PARSER_REVISION = 4
 TABLE_PARSER_REVISION = 2
 CORPUS_INTEGRITY_ERRORS = {
@@ -80,6 +81,7 @@ def _parser_profile(source: SourceFile, settings: Settings) -> tuple[dict, str |
 def _processing_key(source: SourceFile, settings: Settings, profile: dict, parser_version: str | None, images=None) -> str:
     return publish.digest(publish.canonical_json({
         "pipeline_version": PIPELINE_VERSION,
+        "chunking_revision": CHUNKING_REVISION,
         "metadata": source.metadata,
         "parser_profile": profile,
         "parser_version": parser_version,

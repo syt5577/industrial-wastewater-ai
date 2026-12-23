@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import datetime, timezone
 from io import BytesIO
+import json
 from pathlib import Path
 from uuid import UUID
 from zipfile import ZipFile
@@ -427,3 +428,62 @@ def test_partial_blocks_when_previous_experiment_is_corrupt(tmp_path):
     assert retry["publication_status"] == "not_published" and retry["issues"][0]["code"] == "RUN_FAILED"
     assert publish.read_pointer(root, experimental=True) == snapshot_id
     assert publish.read_pointer(root) is None
+
+
+def test_real_word_merges_compact_repeated_values_but_keep_protected_rows(tmp_path):
+    settings = _settings(tmp_path, parsers={"docx": {"tables": {"1": {"header_rows": 1}}}})
+    settings = replace(settings, chunking={"target_chars": 850, "max_chars": 3000, "table_rows": 18})
+    path = settings.raw_dir / "controls.docx"
+    document = Document()
+    document.add_heading("设备控制", 1)
+    table = document.add_table(rows=4, cols=2)
+    table.cell(0, 0).text, table.cell(0, 1).text = "适用范围", "操作记录"
+    table.cell(1, 0).merge(table.cell(2, 0)).text = "适用记录" * 460
+    table.cell(1, 1).text, table.cell(2, 1).text = "记录 A", "记录 B"
+    table.cell(3, 0).text, table.cell(3, 1).text = "单独一行", "记录 C"
+    document.save(path)
+
+    accepted = pipeline.run(settings)
+    assert accepted["ok"]
+    root = settings.output_dir / "snapshots" / accepted["snapshot_id"]
+    children = [json.loads(line) for line in (root / "child_chunks.jsonl").read_text(encoding="utf-8").splitlines()]
+    protected, ordinary = children
+    assert len(protected["page_content"]) <= 3000
+    assert protected["page_content"].count("适用记录" * 460) == 1
+    assert "（合并自第2行第1列）" in protected["page_content"]
+    assert protected["table"]["rows"][1][0]["merged_from"]["row"] == 2
+    assert protected["table"]["rows"][1][0]["text"] == "适用记录" * 460
+    assert [child["table"]["first_body_row"] for child in children] == [1, 3]
+    assert "适用范围 | 操作记录" in ordinary["page_content"]
+
+    # A long unrelated cell can still overflow the irreducible merged group.
+    table.cell(2, 1).text = "需原样保留的长单元格" * 140
+    table.cell(3, 1).text = "独立原始行" * 650
+    document.save(path)
+    checks = diagnose(settings)["sources"][0]["issues"]
+    overflows = [item["location"] for item in checks if item["error_code"] == "ATOMIC_CHUNK_TOO_LONG"]
+    merged, single = overflows
+    assert merged["table_source"]["table"] == 1 and merged["table_overflow_reason"] == "protected_row_group"
+    assert [(row["row"], row["body_row"]) for row in merged["table_rows"]] == [(2, 1), (3, 2)]
+    assert merged["table_rows"][1]["merged_fill_saved_chars"] > 1700
+    assert merged["protected_row_groups"] == [{
+        "body_row_start": 1, "body_row_end": 2, "row_start": 2, "row_end": 3,
+        "reasons": ["no_split_before_rows", "vertical_merged_cells"],
+    }]
+    assert single["table_overflow_reason"] == "single_data_row"
+    assert single["table_rows"][0]["row"] == 4 and single["table_rows"][0]["actual_chars"] > 3000
+    assert single["protected_row_groups"] == []
+    assert publish.read_pointer(settings.output_dir) == accepted["snapshot_id"]
+
+
+def test_chunking_revision_invalidates_old_processing_cache(tmp_path, monkeypatch):
+    settings = _settings(tmp_path)
+    (settings.raw_dir / "example.txt").write_text("虚构段落。", encoding="utf-8")
+    initial = pipeline.run(settings)
+    assert initial["ok"] and pipeline.run(settings)["sources"][0]["status"] == "skipped"
+    monkeypatch.setattr(pipeline, "CHUNKING_REVISION", pipeline.CHUNKING_REVISION + 1)
+    assert pipeline.run(settings, plan=True)["sources"][0]["status"] == "process"
+    rebuilt = pipeline.run(settings)
+    assert rebuilt["ok"] and rebuilt["sources"][0]["status"] == "processed"
+    assert rebuilt["snapshot_id"] != initial["snapshot_id"]
+    assert publish.verified_snapshot(settings.output_dir, initial["snapshot_id"])

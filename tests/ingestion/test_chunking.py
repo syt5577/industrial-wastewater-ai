@@ -1,4 +1,5 @@
 from dataclasses import replace
+import re
 from pathlib import Path
 
 from src.ingest.chunking import make_chunks
@@ -123,3 +124,82 @@ def test_profile_controls_ordinary_prose_and_preserves_original_offsets():
     assert [child["page_content"] for child in children] == ["前文结束。", "后文继续。", "附加说明。"]
     first_span = children[0]["metadata"]["source_spans"][0]
     assert (first_span["block_char_start"], first_span["block_char_end"]) == (2, 7)
+
+
+def test_long_industrial_procedure_preserves_parent_and_orders_nonduplicated_children():
+    heading = ("运行规程", "装置说明")
+    opening = "本段为虚构的设备结构说明，列出独立的日常记录项目。" * 42
+    paragraphs = [opening + f"第{index}组记录。" for index in range(1, 6)]
+    paragraphs[2] += "进水 COD ≤ 12.3 mg/L。仅在采样条件确认后适用。"
+    blocks = [_block(heading[-1], 1, heading, "heading")]
+    blocks.extend(_block(text, number, heading) for number, text in enumerate(paragraphs, 2))
+    parents, children, issues = make_chunks(
+        _source(document_type="technical_regulation"), blocks, {"target_chars": 850, "max_chars": 3000},
+    )
+    assert not issues and len(children) > 5
+    parent, = parents
+    prefix = "运行规程 > 装置说明\n\n"
+    assert parent["page_content"] == prefix + "\n\n".join(paragraphs)
+    assert len(parent["page_content"]) > 3000
+    assert all(child["metadata"]["parent_id"] == parent["metadata"]["parent_id"] for child in children)
+    assert all(len(child["page_content"]) <= 3000 for child in children)
+    assert any("进水 COD ≤ 12.3 mg/L。仅在采样条件确认后适用。" in child["page_content"] for child in children)
+    child_texts = [child["page_content"].removeprefix(prefix) for child in children]
+    assert re.sub(r"\s+", "", "".join(child_texts)) == re.sub(r"\s+", "", "".join(paragraphs))
+    for child, text in zip(children, child_texts):
+        for span in child["metadata"]["source_spans"]:
+            if "block_char_start" in span:
+                original = paragraphs[span["line_start"] - 2]
+                assert original[span["block_char_start"]:span["block_char_end"]] in text
+
+
+def test_long_workflow_keeps_trigger_safety_and_action_but_releases_other_steps():
+    workflow = ("异常处置",)
+    blocks = [_block("异常处置", 1, workflow, "heading")]
+    for i in range(1, 8):
+        for name, body in [
+            ("触发条件", f"第{i}组记录，测得液位超出报警条件。"),
+            ("处置步骤", f"立即停止第{i}组操作，核对采样点。"),
+            ("恢复判据", f"完成第{i}组复核后登记结果。"),
+        ]:
+            path = (*workflow, name)
+            blocks.extend([_block(name, len(blocks) + 1, path, "heading"),
+                           _block(body, len(blocks) + 2, path)])
+    blocks.extend([
+        _block("警告：接近设备前必须确认人员撤离。", len(blocks) + 1, workflow),
+        _block("先确认防护装置完好，再检查设备。", len(blocks) + 2, workflow),
+    ])
+    parents, children, issues = make_chunks(_source(document_type="sop"), blocks,
+                                           {"target_chars": 65, "max_chars": 140})
+    assert not issues and len(children) > 3 and len(parents) == 1
+    for i in range(1, 8):
+        assert any(f"第{i}组记录" in child["page_content"] and f"停止第{i}组操作" in child["page_content"]
+                   for child in children)
+    assert any("警告：" in child["page_content"] and "先确认防护装置" in child["page_content"]
+               for child in children)
+
+
+def test_word_numbered_items_keep_nested_steps_and_precise_spans():
+    lines = ["记录原始编号。", "复核采样位置。", "登记交接时间。", "记录下一班值守人员。"]
+    spans = tuple({"kind": "docx", "paragraph": i, "numbering": {"id": 4, "level": level}}
+                  for i, level in enumerate((0, 1, 0, 0), 2))
+    block = ParsedBlock("list", "\n".join(lines), (), spans, protected=True)
+    parents, children, issues = make_chunks(_source(document_type="sop"), [block],
+                                           {"target_chars": 10, "max_chars": 30})
+    assert not issues
+    assert parents[0]["page_content"] == "\n".join(lines)
+    assert [child["page_content"] for child in children] == ["\n".join(lines[:2]), *lines[2:]]
+    assert [span["paragraph"] for span in children[0]["metadata"]["source_spans"]] == [2, 3]
+
+
+def test_ordinary_long_paragraph_can_use_clause_boundaries_and_keeps_unbroken_text():
+    paragraph = "设备记录包含多个独立说明条目，" * 340
+    source = _source(document_type="process_regulation")
+    options = {"target_chars": 850, "max_chars": 3000}
+    _, children, issues = make_chunks(source, [_block(paragraph, 8)], options)
+    assert not issues and len(children) > 3
+    assert "".join(child["page_content"] for child in children) == paragraph
+    unbroken = "编号" * 1600
+    _, children, issues = make_chunks(source, [_block(unbroken, 9)], options)
+    assert [issue.code for issue in issues] == ["ATOMIC_CHUNK_TOO_LONG"]
+    assert children[0]["page_content"] == unbroken
