@@ -82,17 +82,18 @@ def read_json(path: Path):
         return json.load(stream)
 
 
-def read_pointer(root: Path) -> str | None:
+def read_pointer(root: Path, *, experimental=False) -> str | None:
+    pointer = "CURRENT_PARTIAL" if experimental else "CURRENT"
     try:
-        value = (root / "CURRENT").read_text(encoding="ascii").strip()
+        value = (root / pointer).read_text(encoding="ascii").strip()
     except FileNotFoundError:
         return None
     if not DIGEST_RE.fullmatch(value):
-        raise ValueError("invalid CURRENT snapshot identifier")
+        raise ValueError(f"invalid {pointer} snapshot identifier")
     return value
 
 
-def verified_snapshot(root: Path, snapshot_id: str) -> dict:
+def verified_snapshot(root: Path, snapshot_id: str, *, experimental=False) -> dict:
     if not DIGEST_RE.fullmatch(snapshot_id):
         raise ValueError("invalid snapshot identifier")
     directory = root / "snapshots" / snapshot_id
@@ -101,6 +102,11 @@ def verified_snapshot(root: Path, snapshot_id: str) -> dict:
         raise ValueError("snapshot manifest does not match the pointer")
     if set(manifest.get("files", {})) != set(DATA_FILES):
         raise ValueError("snapshot file list does not match the schema")
+    publication = manifest.get("publication")
+    if experimental != (publication is not None) or _snapshot_id(manifest["files"], publication) != snapshot_id:
+        raise ValueError("snapshot channel or content identity failed verification")
+    if experimental and manifest.get("publication_status") != publication["publication_status"]:
+        raise ValueError("experimental snapshot publication status failed verification")
     for name in DATA_FILES:
         payload = (directory / name).read_bytes()
         description = manifest["files"][name]
@@ -147,7 +153,15 @@ def archive_original(source: Path, target: Path, expected_hash: str):
         _install(staged, target)
 
 
-def publish_snapshot(root: Path, documents: list[dict], parents: list[dict], children: list[dict]) -> str:
+def _snapshot_id(files: dict, publication: dict | None) -> str:
+    identity = {"schema_version": SCHEMA_VERSION, "files": files}
+    if publication is not None:
+        identity["publication"] = publication
+    return digest(canonical_json(identity))
+
+
+def publish_snapshot(root: Path, documents: list[dict], parents: list[dict], children: list[dict],
+                     *, publication: dict | None = None) -> str:
     grouped = dict(zip(DATA_FILES, (documents, parents, children), strict=True))
     snapshots = root / "snapshots"
     snapshots.mkdir(parents=True, exist_ok=True)
@@ -166,16 +180,21 @@ def publish_snapshot(root: Path, documents: list[dict], parents: list[dict], chi
                 os.fsync(stream.fileno())
             files[name] = {"sha256": checksum.hexdigest(), "records": len(records)}
 
-        snapshot_id = digest(canonical_json({"schema_version": SCHEMA_VERSION, "files": files}))
+        snapshot_id = _snapshot_id(files, publication)
         manifest = {"schema_version": SCHEMA_VERSION, "snapshot_id": snapshot_id, "files": files}
+        if publication is not None:
+            manifest["publication"] = publication
+            manifest["publication_status"] = publication["publication_status"]
         write_json(staged / "manifest.json", manifest)
+        experimental = publication is not None
         final = snapshots / snapshot_id
         if final.exists():
-            verified_snapshot(root, snapshot_id)
+            verified_snapshot(root, snapshot_id, experimental=experimental)
         else:
             staged.rename(final)
-        if read_pointer(root) != snapshot_id:
-            _replace(root / "CURRENT", f"{snapshot_id}\n".encode("ascii"))
+        if read_pointer(root, experimental=experimental) != snapshot_id:
+            pointer = "CURRENT_PARTIAL" if experimental else "CURRENT"
+            _replace(root / pointer, f"{snapshot_id}\n".encode("ascii"))
     return snapshot_id
 
 

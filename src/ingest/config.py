@@ -17,6 +17,7 @@ class Settings:
     chunking: dict
     ocr: dict
     multimodal: dict = field(default_factory=dict)
+    publish_policy: str = "strict"
 
 
 def _table(config: dict, key: str) -> dict:
@@ -41,7 +42,7 @@ def load_settings(path: Path) -> Settings:
     if unknown := set(config) - allowed:
         raise ValueError(f"unknown configuration tables: {', '.join(sorted(unknown))}")
     options = _table(config, "ingestion")
-    if unknown := set(options) - {"raw_dir", "output_dir", "inventory", "approve_unlisted", "archive_originals"}:
+    if unknown := set(options) - {"raw_dir", "output_dir", "inventory", "approve_unlisted", "archive_originals", "publish_policy"}:
         raise ValueError(f"unknown ingestion options: {', '.join(sorted(unknown))}")
 
     raw_dir = _path(path.parent, options.get("raw_dir"), "raw_dir")
@@ -57,10 +58,16 @@ def load_settings(path: Path) -> Settings:
     if type(archive_originals) is not bool:
         raise ValueError("archive_originals must be boolean")
 
+    publish_policy = options.get("publish_policy", "strict")
+    if publish_policy not in ("strict", "partial"):
+        raise ValueError("ingestion.publish_policy must be strict or partial")
+
     parsers = _table(config, "parsers")
     parser_names = {"pdf", "docx", "xlsx", "txt", "md", "markdown"}
     if set(parsers) - parser_names or any(not isinstance(profile, dict) for profile in parsers.values()):
         raise ValueError("[parsers] must contain supported format profiles")
+    if parsers.get("docx", {}).get("embedded_object_policy", "strict") not in ("strict", "warn"):
+        raise ValueError("parsers.docx.embedded_object_policy must be strict or warn")
     from .multimodal import load_multimodal
 
     multimodal = _table(config, "multimodal")
@@ -68,5 +75,5 @@ def load_settings(path: Path) -> Settings:
     return Settings(
         raw_dir, output_dir, inventory_path, approve_unlisted, archive_originals,
         _table(config, "documents"), parsers, _table(config, "chunking"), _table(config, "ocr"),
-        multimodal,
+        multimodal, publish_policy,
     )

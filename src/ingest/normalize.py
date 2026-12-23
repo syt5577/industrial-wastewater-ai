@@ -12,6 +12,7 @@ MANAGED_FIELDS = {
     "parent_id", "chunk_id", "approval_status", "section", "subsection",
     "heading_path", "content_type", "source_anchor", "source_spans", "table_caption",
     "page_start", "page_end", "archived_source_path", "content_incomplete",
+    "embedded_objects_count", "unprocessed_objects_count",
     "multimodal_policy", "multimodal_reviewed", "image_id", "image_hash", "image_type",
     "needs_review", "review_status", "review_digest", "extraction_method", "model_name", "prompt_version",
 }

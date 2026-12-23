@@ -3,6 +3,7 @@
 from pathlib import Path
 import re
 
+from ..diagnostic_errors import exception_issue
 from ..models import Issue, ParsedBlock, ParsedDocument
 
 
@@ -147,7 +148,7 @@ def parse_text(path: Path, options: dict, *, markdown: bool) -> ParsedDocument:
     try:
         text = path.read_text(encoding=encoding)
     except (OSError, UnicodeError, LookupError) as exc:
-        return ParsedDocument([], [Issue("text_read_failed", f"Reading text failed ({type(exc).__name__}).")])
+        return ParsedDocument([], [exception_issue("text_read_failed", exc, "read_text")])
     if "\x00" in text:
         return ParsedDocument([], [Issue("text_binary_content", "Decoded source contains NUL bytes.")])
 

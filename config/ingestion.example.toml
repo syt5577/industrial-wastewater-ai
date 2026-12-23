@@ -4,6 +4,7 @@ output_dir = "../data/ingestion"
 # inventory = "data_inventory.xlsx"
 approve_unlisted = false
 archive_originals = false
+publish_policy = "strict" # Use "partial" for the separate experimental pointer.
 
 [chunking]
 strategy = "structure"
@@ -25,6 +26,9 @@ strategy = "structure"
 
 # [documents."example.docx".parser_options.tables."1"]
 # header_rows = 1
+
+[parsers.docx]
+embedded_object_policy = "strict" # "warn" retains native text and reports unparsed objects.
 
 # [parsers.txt]
 # encoding = "gb18030"

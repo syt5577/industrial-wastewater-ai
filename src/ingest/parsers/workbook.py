@@ -8,6 +8,7 @@ import re
 from xml.etree import ElementTree
 from zipfile import BadZipFile
 
+from ..diagnostic_errors import exception_issue
 from ..models import Issue, ParsedBlock, ParsedDocument
 from .table_headers import likely_single_header
 
@@ -66,6 +67,7 @@ def parse_xlsx(path: Path, options: dict) -> ParsedDocument:
         from lxml.etree import XMLSyntaxError
         xml_errors += (XMLSyntaxError,)
 
+    stage = "open_package"
     try:
         with ExitStack() as stack:
             source_file = stack.enter_context(path.open("rb"))
@@ -78,9 +80,10 @@ def parse_xlsx(path: Path, options: dict) -> ParsedDocument:
                 stack.callback(cached.close)
                 return cached
 
+            stage = "parse_workbook_structure"
             return _parse_workbook(workbook, options, CellRange, read_cache)
     except (OSError, KeyError, TypeError, ValueError, BadZipFile, InvalidFileException, *xml_errors) as exc:
-        return ParsedDocument([], [Issue("xlsx_read_failed", f"Reading workbook failed ({type(exc).__name__}).")])
+        return ParsedDocument([], [exception_issue("xlsx_read_failed", exc, stage)])
 
 
 def _parse_workbook(workbook, options: dict, cell_range, read_cache) -> ParsedDocument:

@@ -18,10 +18,11 @@ UNIT = re.compile(r"(?:mg\s*/\s*l|m[³3]\s*/\s*h|℃|kpa|rpm)", re.I)
 NON_TOC_CONTENT = {W + tag for tag in (
     "drawing", "pict", "txbxContent", "object", "ins", "del", "moveFrom", "moveTo",
     "footnoteReference", "endnoteReference",
-)} | {"{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath"}
+)} | {"{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath",
+      "{urn:schemas-microsoft-com:office:office}OLEObject"}
 
 
-def _native_container(element):
+def is_native_toc_container(element):
     if element.tag != W + "sdt":
         return False
     props = element.find(W + "sdtPr")
@@ -76,7 +77,7 @@ def _entry(text):
     return tuple(int(part) for part in re.split(r"[.．]", number)), int(page)
 
 
-def classify_toc(elements, document, paragraph_type):
+def classify_toc(elements, document, paragraph_type, positions):
     removed, titles, candidates, issues = {}, set(), {}, []
     stack, completed, fields = [], set(), {}
     blanks, mixed = set(), set()
@@ -84,7 +85,7 @@ def classify_toc(elements, document, paragraph_type):
     paragraph_number = 0
     first_body_heading = len(elements)
     for index, element in enumerate(elements):
-        if _native_container(element):
+        if is_native_toc_container(element):
             removed[index] = "word_toc_container"
             continue
         if element.tag != W + "p":
@@ -102,7 +103,7 @@ def classify_toc(elements, document, paragraph_type):
         if has_other_content and (style_is_toc or seen or simple or TOC_TITLE.fullmatch(content) or entry):
             mixed.add(index)
             issues.append(Issue("docx_toc_uncertain", "Possible TOC paragraph with other content was retained.",
-                                "warning", {"kind": "docx", "block": index + 1, "paragraph": paragraph_number}))
+                                "warning", {"kind": "docx", **positions[index], "paragraph": paragraph_number}))
         elif style_is_toc and not ((seen or simple) and outside):
             removed[index] = "word_toc_style"
         elif seen or simple:
@@ -121,7 +122,7 @@ def classify_toc(elements, document, paragraph_type):
             removed[index] = "word_toc_field"
         else:
             issues.append(Issue("docx_toc_uncertain", "Mixed or unclosed TOC field retained.", "warning", {
-                "kind": "docx", "block": index + 1, "paragraph": paragraph_numbers[index],
+                "kind": "docx", **positions[index], "paragraph": paragraph_numbers[index],
             }))
 
     for _, group in groupby(enumerate(candidates), key=lambda pair: pair[1] - pair[0]):
@@ -136,19 +137,19 @@ def classify_toc(elements, document, paragraph_type):
             removed.update(dict.fromkeys(indices, "text_toc_run"))
         else:
             issues.append(Issue("docx_toc_uncertain", "Possible TOC entries were retained.", "warning", {
-                "kind": "docx", "block": indices[0] + 1, "paragraph": paragraph_numbers[indices[0]],
-                "blocks": [index + 1 for index in indices], "count": len(indices),
+                "kind": "docx", **positions[indices[0]], "paragraph": paragraph_numbers[indices[0]],
+                "blocks": [positions[index]["block"] for index in indices], "count": len(indices),
             }))
     for index in titles:
         if index + 1 in removed or index + 1 in blanks and index + 2 in removed:
             removed[index] = "toc_title"
         else:
             issues.append(Issue("docx_toc_uncertain", "Unconfirmed TOC title was retained.",
-                                "warning", {"kind": "docx", "block": index + 1, "paragraph": paragraph_numbers[index]}))
+                                "warning", {"kind": "docx", **positions[index], "paragraph": paragraph_numbers[index]}))
     if removed:
         issues.append(Issue("docx_toc_removed", "High-confidence TOC blocks excluded from indexing.", "info", {
             "count": len(removed),
-            "blocks": [{"block": index + 1, "paragraph": paragraph_numbers.get(index), "reason": reason}
+            "blocks": [{**positions[index], "paragraph": paragraph_numbers.get(index), "reason": reason}
                        for index, reason in sorted(removed.items())],
         }))
     return removed, titles | fields.keys() | candidates.keys() | mixed, issues

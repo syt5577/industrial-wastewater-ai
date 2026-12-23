@@ -252,6 +252,8 @@ class ImageProcessor:
         except (VisionFailure, ValueError, OSError) as error:
             code = str(error) if isinstance(error, VisionFailure) else "IMAGE_PROCESSING_FAILED"
             severity = {"strict": "error", "warn": "warning"}.get(self.mode, self.options["failure_policy"])
+            if "embedded_object" in asset.source:
+                severity = "warning"
             if asset.data is None and self.options["extract_images"]:
                 code = "IMAGE_UNSUPPORTED_DRAWING"
             return None, entry, Issue(code, "Image content was not ingested.", severity, location)

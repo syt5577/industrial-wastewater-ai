@@ -1,6 +1,6 @@
 """Page-level native PDF extraction and optional local OCR."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -9,6 +9,7 @@ import csv
 import re
 import subprocess
 
+from ..diagnostic_errors import exception_issue
 from ..models import ImageAsset, Issue, ParsedBlock, ParsedDocument
 from .text import TABLE_CAPTION, TABLE_NOTE
 from .table_headers import likely_single_header
@@ -342,13 +343,17 @@ def parse_pdf(path: Path, options: dict, *, ocr: OCR | None,
     blocks = []
     heading_levels = {}
     images = []
-    file_hash = None
+    file_hash = page_location = None
+    stage = "open_pdf"
     try:
         heading_patterns = [re.compile(pattern) for pattern in options.get("heading_patterns", [])]
         if not isinstance(options.get("ocr_reviewed_pages", {}), dict):
             raise ValueError("ocr_reviewed_pages must map page numbers to review SHA-256 digests")
         with path.open("rb") as source, pdfplumber.open(source) as document:
             for page_number, page in enumerate(document.pages, 1):
+                stage = "parse_pdf_page"
+                page_location = _source(page_number)
+                issue_offset = len(issues)
                 native_count = sum(len(char["text"].strip()) for char in page.chars)
                 needs_ocr = (
                     native_count < options.get("minimum_native_chars", 1)
@@ -356,6 +361,7 @@ def parse_pdf(path: Path, options: dict, *, ocr: OCR | None,
                 )
                 if collect_images and native_count >= options.get("minimum_native_chars", 1) and native_count:
                     needs_ocr = False
+                page_location.update(has_native_text=bool(native_count), needs_ocr=needs_ocr)
                 if collect_images and needs_ocr and (page.images or native_count or page.rects or page.curves or page.lines):
                     images.append(_render_asset(page, page_number, page.bbox,
                                                 tuple(heading_levels.values()), image_resolution, 1, native=False, extract=extract_image_data))
@@ -386,7 +392,12 @@ def parse_pdf(path: Path, options: dict, *, ocr: OCR | None,
                     if collect_images:
                         images.extend(_mixed_images(page, page_number, tuple(heading_levels.values()),
                                                     image_resolution, extract_image_data))
+                for index in range(issue_offset, len(issues)):
+                    issue = issues[index]
+                    if issue.location is not None:
+                        issues[index] = replace(issue, location={**issue.location, "has_native_text": bool(native_count),
+                                                                "needs_ocr": needs_ocr})
                 page.close()
     except (OSError, TypeError, ValueError, PDFPasswordIncorrect, PDFSyntaxError, re.error) as exc:
-        issues.append(Issue("pdf_read_failed", f"Reading PDF failed ({type(exc).__name__})."))
+        issues.append(exception_issue("pdf_read_failed", exc, stage, page_location))
     return ParsedDocument(blocks, issues, images)
