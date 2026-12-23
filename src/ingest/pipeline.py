@@ -106,7 +106,8 @@ def _object_count(issues: list[dict]) -> int:
                if issue["code"] == "docx_unsupported_content" and "embedded_object" in (issue["location"] or {}))
 
 
-def _process(source: SourceFile, settings: Settings, profile: dict, key: str, ocr, images=None, *, diagnostic=False) -> dict:
+def _process(source: SourceFile, settings: Settings, profile: dict, key: str, ocr, images=None, *,
+             diagnostic=False, diagnostic_debug=False) -> dict:
     if source.path.stat().st_size == 0:
         return {"issues": [asdict(Issue("EMPTY_FILE", "source is empty"))]}
     include_images = (images is not None and images.collect_images
@@ -152,7 +153,8 @@ def _process(source: SourceFile, settings: Settings, profile: dict, key: str, oc
     document = {"metadata": source.metadata, "processing_fingerprint": key}
     stage = "chunking"
     try:
-        parents, children, chunk_issues = make_chunks(source, blocks, settings.chunking)
+        parents, children, chunk_issues = make_chunks(source, blocks, settings.chunking,
+                                                     include_preview=diagnostic and diagnostic_debug)
         issues.extend({**asdict(issue), "processing_stage": stage} for issue in chunk_issues)
         stage = "document_validation"
         _, parents, children, review = validate_corpus([document], parents, children)

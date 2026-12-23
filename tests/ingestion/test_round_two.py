@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import datetime, timezone
 from io import BytesIO
+from pathlib import Path
 from uuid import UUID
 from zipfile import ZipFile
 
@@ -280,6 +281,73 @@ def test_diagnosis_preserves_xlsx_cell_and_pdf_page_locations(tmp_path):
     assert any(item["parser"] == "xlsx" and item["location"].get("cell") == "B2" for item in items)
     assert any(item["error_code"] == "pdf_ocr_required" and item["location"]["page"] == 1
                and item["location"]["needs_ocr"] and not item["location"]["has_native_text"] for item in items)
+
+
+def test_overflow_diagnosis_reports_word_table_counts_and_debug_preview(tmp_path, capsys):
+    settings = _settings(tmp_path, parsers={"docx": {"tables": {"1": {"header_rows": 2}}}})
+    (settings.raw_dir / "reference.txt").write_text("已发布的虚构正文。", encoding="utf-8")
+    assert pipeline.run(settings)["ok"]
+
+    path = settings.raw_dir / "procedure.docx"
+    document = Document()
+    document.add_heading("工艺说明", 1)
+    document.add_paragraph("限值如下：")
+    table = document.add_table(rows=3, cols=2)
+    rows = [("一级", "限值"), ("名称", "浓度"), ("模拟值", "正文片段" * 60 + "≤ 12 mg/L")]
+    for row, texts in zip(table.rows, rows):
+        for cell, value in zip(row.cells, texts):
+            cell.text = value
+    document.add_paragraph("注：仅用作合成数据。")
+    document.save(path)
+    original = path.read_bytes()
+    settings = replace(settings, chunking={"target_chars": 100, "max_chars": 250})
+    formal = pipeline.run(settings)
+    assert not formal["ok"] and formal["snapshot_id"] is None
+    before = _processing_state(settings.output_dir)
+
+    diagnostic = diagnose(settings, failed_only=True)
+    record, = diagnostic["sources"]
+    issue, = [item for item in record["issues"] if item["error_code"] == "ATOMIC_CHUNK_TOO_LONG"]
+    location = issue["location"]
+    header = "一级 | 限值\n名称 | 浓度"
+    body = f"模拟值 | {rows[-1][1]}"
+    rendered = f"工艺说明\n\n限值如下：\n工艺说明\n{header}\n{body}\n注：仅用作合成数据。"
+    assert issue["processing_stage"] == "chunking"
+    assert location["actual_chars"] == len(rendered) > location["max_chars"] == 250
+    assert location["heading_path"] == ["工艺说明"] and location["content_type"] == "table"
+    assert location["table_char_counts"] == {
+        "header_chars": len(header),
+        "data_row_chars": len(body),
+        "repeated_context_chars": len(rendered) - len(header) - len(body),
+    }
+    assert {(span["table"], span["row"]) for span in location["source_spans"] if "row" in span} == {
+        (1, 1), (1, 2), (1, 3),
+    }
+    assert {span["paragraph"] for span in location["source_spans"] if "paragraph" in span} == {1, 2, 3}
+    assert "preview" not in location
+    assert "preview" not in str(formal)
+    assert "正文片段" not in str(formal)
+    assert "正文片段" not in str(diagnostic)
+
+    config = tmp_path / "overflow.toml"
+    config.write_text('''[ingestion]
+raw_dir = "raw"
+output_dir = "output"
+approve_unlisted = true
+[chunking]
+target_chars = 100
+max_chars = 250
+[parsers.docx.tables."1"]
+header_rows = 2
+''', encoding="utf-8")
+    assert main(["diagnose", "--config", str(config), "--failed-only", "--debug"]) == 1
+    report_line = capsys.readouterr().out.splitlines()[-1]
+    debug_report = publish.read_json(Path(report_line.removeprefix("诊断报告 ")))
+    debug_issue, = [item for item in debug_report["sources"][0]["issues"]
+                    if item["error_code"] == "ATOMIC_CHUNK_TOO_LONG"]
+    assert debug_issue["location"] == {**location, "preview": rendered[:200]}
+    assert _processing_state(settings.output_dir) == before
+    assert path.read_bytes() == original
 
 
 def _batch_settings(tmp_path):

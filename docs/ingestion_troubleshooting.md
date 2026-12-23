@@ -11,7 +11,7 @@ python -m src.ingest diagnose --config config/ingestion.batch01.local.toml --fai
 
 终端显示中文汇总和报告位置。打开输出目录下 `diagnostics/*.json`，按 `sources[].issues[]` 查看 `processing_stage`、`error_code`、`location` 和 `suggested_action`。指定编号和 `--failed-only` 可以合用，取两者的交集。失败筛选使用输出目录的最近一次 `run` 或 `retry` 报告，筛选时重新检查审批和有效日期。诊断离线重跑解析、切片和校验，跳过 OCR、VLM 与既有缓存。它只写独立诊断 JSON。原件、审批、正式及实验指针都保持原状。扫描页和依赖识别的资料在这里会暴露其缺项，实际可发布性还需查正式配置的处理报告。
 
-默认摘要不包含原文、标题路径和任意异常字符串。已知的 OOXML 包成员或关系 ID 缺失会直接指出。还需要异常堆栈时，加 `--debug`，并在本地查看报告里的 `debug_traces`。调试堆栈可能含有原件路径或由依赖生成的敏感异常信息。文件留在受控目录，分享前先脱敏。
+终端摘要不含原文、标题路径和任意异常字符串。已知的 OOXML 包成员或关系 ID 缺失会直接指出。还需要异常堆栈时，加 `--debug`，并在本地查看报告里的 `debug_traces`。调试报告可能含有原文预览、原件路径或敏感异常信息。文件留在受控目录，分享前先脱敏。
 
 | 看到的问题 | 处理方式 |
 | --- | --- |
@@ -22,6 +22,12 @@ python -m src.ingest diagnose --config config/ingestion.batch01.local.toml --fai
 | `pdf_ocr_required`、`xlsx_disjoint_rows` 或 `xlsx_formula_cache_unverified` | 对照报告的页码、原生文本、Sheet、范围或单元格，沿用扫描复核、表格区域和公式缓存核准流程。 |
 
 Word 解析以前会把嵌入对象与修订一起阻断，普通正文内容控件也没有经过段落和表格解析。现在先识别并记录对象元数据，再检查包内图像关系。遇到支持的光栅预览会交回既有图片流程。OLE 本体始终未解析，包外关系只记录状态。内容控件内的正常正文和表格按原顺序读取，简单域使用文件保存的显示值。纯排版标记和目录有各自的报告统计。行级或单元格级控件包装、未知结构及修订仍需人工复核。预览存在也无法代替对 CAD 或其他原对象的验收。
+
+### 定位超长切片
+
+针对 `ATOMIC_CHUNK_TOO_LONG`，在诊断报告的 `location` 中比较 `actual_chars` 和 `max_chars`。前者按最终子块计算，含标题、元数据前缀和换行。后者是文档类型配置覆盖后的实际限制。用 `content_type`、`heading_path`、`source_spans` 回查段落、表格和数据行。仅在 `diagnose --debug` 时，同一位置才会附上 `preview`，即最终子块的前 200 个字符。
+
+表格的 `table_char_counts` 将实际字符数分为 `header_chars`（完整表头）、`data_row_chars`（本子块的数据行）和 `repeated_context_chars`（章节与范围前缀、引导句、表名、题注、表注及各部分之间的分隔符）。组内换行计入对应组，三项之和等于 `actual_chars`。
 
 ## 配置及 Windows 执行
 

@@ -16,7 +16,8 @@ def main(argv=None) -> int:
     cli.add_argument("--config", required=True, type=Path)
     cli.add_argument("--doc-id", action="append", default=[], help="Select a document for retry or diagnosis; repeatable.")
     cli.add_argument("--failed-only", action="store_true", help="Diagnose failures from the last processing report.")
-    cli.add_argument("--debug", action="store_true", help="Include local exception tracebacks in the diagnosis JSON.")
+    cli.add_argument("--debug", action="store_true",
+                     help="Include local exception tracebacks and oversized chunk previews in the diagnosis JSON.")
     args = cli.parse_args(argv)
     if args.doc_id and args.command not in {"retry", "diagnose"}:
         cli.error("--doc-id is only accepted with retry and diagnose")

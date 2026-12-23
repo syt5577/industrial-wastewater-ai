@@ -210,18 +210,44 @@ def _row_text(row: list[dict]) -> str:
     return " | ".join(text.replace("|", r"\|").replace("\n", "<br>") for text in texts)
 
 
-def _table_text(table: dict, rows: list[list[dict]]) -> str:
+def _table_parts(table: dict, rows: list[list[dict]]) -> tuple[list[str], list[str], list[str], list[str]]:
     title = _normalize(str(table.get("title", "") or "")).strip()
-    lines = [text for line in table.get("introductions", []) if (text := _note_text(line))]
+    lead = [text for line in table.get("introductions", []) if (text := _note_text(line))]
     if title:
-        lines.append(title)
+        lead.append(title)
     caption = table.get("caption")
     if caption and caption != title:
-        lines.append(caption)
-    lines.extend(_row_text(row) for row in table["header_rows"])
-    lines.extend(_row_text(row) for row in rows)
-    lines.extend(text for note in table.get("notes", []) if (text := _note_text(note)))
-    return "\n".join(lines).strip()
+        lead.append(caption)
+    headers = [_row_text(row) for row in table["header_rows"]]
+    body = [_row_text(row) for row in rows]
+    notes = [text for note in table.get("notes", []) if (text := _note_text(note))]
+    return lead, headers, body, notes
+
+
+def _table_text(table: dict, rows: list[list[dict]]) -> str:
+    return "\n".join(line for part in _table_parts(table, rows) for line in part).strip()
+
+
+def _table_char_counts(table: dict, actual_chars: int) -> dict[str, int]:
+    parts = _table_parts(table, table["rows"])
+    rendered = "\n".join(line for part in parts for line in part)
+    kept_start = len(rendered) - len(rendered.lstrip())
+    kept_end = len(rendered.rstrip())
+    first = 0
+    counts = []
+    for part in parts:
+        end = first + len("\n".join(part))
+        # Count only the part that survives stripping the rendered table.
+        counts.append(max(0, min(end, kept_end) - max(first, kept_start)))
+        if part:
+            first = end + 1
+    _, header_chars, data_row_chars, _ = counts
+    return {
+        "header_chars": header_chars,
+        "data_row_chars": data_row_chars,
+        # Includes the heading prefix, captions, notes and separators between parts.
+        "repeated_context_chars": actual_chars - header_chars - data_row_chars,
+    }
 
 
 def _table_spans(table: dict, rows: list[list[dict]], fallback: tuple[dict, ...]) -> list[dict]:
@@ -286,7 +312,8 @@ def _apply_legacy_ids(source: SourceFile, children: list[dict], issues: list[Iss
                             location={"source_anchor": anchor}))
 
 
-def make_chunks(source: SourceFile, blocks: list[ParsedBlock], options: dict) -> tuple[list[dict], list[dict], list[Issue]]:
+def make_chunks(source: SourceFile, blocks: list[ParsedBlock], options: dict, *,
+                include_preview: bool = False) -> tuple[list[dict], list[dict], list[Issue]]:
     """Return parent rows, child rows and quality issues for one source revision."""
     profiles = options.get("profiles", {})
     doc_type = source.metadata.get("document_type", "general")
@@ -376,10 +403,24 @@ def make_chunks(source: SourceFile, blocks: list[ParsedBlock], options: dict) ->
 
     for child in children:
         metadata = child["metadata"]
-        if len(child["page_content"]) > maximum:
+        content = child["page_content"]
+        actual_chars = len(content)
+        if actual_chars > maximum:
+            location = {
+                "source_anchor": metadata["source_anchor"],
+                "source_span": next(iter(metadata["source_spans"]), None),
+                "source_spans": metadata["source_spans"],
+                "actual_chars": actual_chars,
+                "max_chars": maximum,
+                "content_type": metadata["content_type"],
+                "heading_path": metadata["heading_path"],
+            }
+            if "table" in child:
+                location["table_char_counts"] = _table_char_counts(child["table"], actual_chars)
+            if include_preview:
+                location["preview"] = content[:200]
             issues.append(Issue("ATOMIC_CHUNK_TOO_LONG", "Protected chunk or repeated context exceeds max_chars",
-                                location={"source_anchor": metadata["source_anchor"],
-                                          "source_span": next(iter(metadata["source_spans"]), None)}))
+                                location=location))
         if not metadata["source_spans"]:
             issues.append(Issue("MISSING_SOURCE_SPAN", "Chunk has no location in the original source",
                                 location={"source_anchor": metadata["source_anchor"]}))

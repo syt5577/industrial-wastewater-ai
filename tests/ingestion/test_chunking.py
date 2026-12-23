@@ -36,12 +36,24 @@ def test_workflow_siblings_keep_trigger_steps_and_recovery_together():
 
 def test_oversized_protected_section_reports_error_without_cutting():
     text = "仅在采样条件满足时，适用示例指标 ≤ 12.3 mg/L，例外以审批记录为准。"
-    blocks = [_block(text, 1)]
+    blocks = [_block(text, 4, ("采样条件",))]
+    options = {"strategy": "fixed", "target_chars": 10, "max_chars": 3000,
+               "profiles": {"general": {"max_chars": 22}}}
 
-    _, children, issues = make_chunks(_source(), blocks, {"strategy": "fixed", "target_chars": 10, "max_chars": 22})
+    _, children, issues = make_chunks(_source(), blocks, options)
 
     assert [issue.code for issue in issues] == ["ATOMIC_CHUNK_TOO_LONG"]
-    assert children[0]["page_content"] == text
+    assert children[0]["page_content"] == "采样条件\n\n" + text
+    location = issues[0].location
+    assert location == {
+        "source_anchor": children[0]["metadata"]["source_anchor"],
+        "source_span": {"kind": "text", "line_start": 4, "line_end": 4},
+        "source_spans": [{"kind": "text", "line_start": 4, "line_end": 4}],
+        "actual_chars": len("采样条件\n\n" + text),
+        "max_chars": 22,
+        "content_type": "text",
+        "heading_path": ["采样条件"],
+    }
 
 
 def _cell(text, address, **extras):

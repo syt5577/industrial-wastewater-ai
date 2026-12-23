@@ -31,7 +31,7 @@ ACTIONS = {
     "ATOMIC_CHUNK_TOO_LONG": "核对受保护的行或段落及当前切片长度上限。",
 }
 
-# Keep locators and structural identifiers only; omit headings and all raw text.
+# Keep locators and structural identifiers. Overflow has its own reporting fields.
 LOCATION_FIELDS = {
     "kind", "block", "paragraph", "table", "row", "col", "row_start", "row_end", "cell_paragraph",
     "xml_namespace", "xml_tag", "xml_path", "cell_xml_path", "embedded_object", "objects", "preview_status",
@@ -39,11 +39,29 @@ LOCATION_FIELDS = {
     "needs_ocr", "text_box", "line_start", "line_end", "source_relpath", "doc_id", "count", "header_rows", "rows",
     "source_anchor", "chunk_id", "path", "paths", "inventory_path",
 }
+OVERFLOW_FIELDS = {"actual_chars", "max_chars", "content_type", "heading_path", "table_char_counts"}
+SPAN_FIELDS = LOCATION_FIELDS | {
+    "block_char_start", "block_char_end", "numbering", "note_kind", "note_id",
+    "image", "image_id", "drawing", "extraction_method", "paragraph_index", "table_index",
+}
 
 
-def _item(issue, source=None):
+def _span_location(span):
+    return {field: span[field] for field in SPAN_FIELDS & span.keys()} if span is not None else None
+
+
+def _item(issue, source=None, *, debug=False):
     raw = issue["location"] or {}
     code = issue["code"]
+    location = {field: raw[field] for field in LOCATION_FIELDS & raw.keys()}
+    if code == "ATOMIC_CHUNK_TOO_LONG":
+        location.update({field: raw[field] for field in OVERFLOW_FIELDS & raw.keys()})
+        if "source_span" in raw:
+            location["source_span"] = _span_location(raw["source_span"])
+        if "source_spans" in raw:
+            location["source_spans"] = [_span_location(span) for span in raw["source_spans"]]
+        if debug and "preview" in raw:
+            location["preview"] = raw["preview"]
     return {
         "doc_id": source.doc_id if source else raw.get("doc_id"),
         "source_relpath": source.relative_path if source else raw.get("source_relpath") or raw.get("path"),
@@ -52,7 +70,7 @@ def _item(issue, source=None):
         ("parse" if source else "discovery"),
         "error_code": code, "severity": issue["severity"],
         "exception_type": raw.get("exception_type"), "exception_message": raw.get("exception_message"),
-        "xml_tag": raw.get("xml_tag"), "location": {field: raw[field] for field in LOCATION_FIELDS & raw.keys()},
+        "xml_tag": raw.get("xml_tag"), "location": location,
         "suggested_action": ACTIONS.get(code, "检查所列源文件位置和当前解析配置，必要时用 --debug 定位异常。"),
     }
 
@@ -80,8 +98,9 @@ def _diagnose_source(source, settings, images, debug):
             stage = "process_source"
             profile, _ = _parser_profile(source, settings)
             # No backend or formal cache. The diagnostic flag prevents image processing and review writes.
-            payload = _process(source, settings, profile, "diagnostic", None, images, diagnostic=True)
-            issues = [_item(issue, source) for issue in payload["issues"]]
+            payload = _process(source, settings, profile, "diagnostic", None, images, diagnostic=True,
+                               diagnostic_debug=debug)
+            issues = [_item(issue, source, debug=debug) for issue in payload["issues"]]
         except (OSError, KeyError, IndexError, ValueError, RuntimeError, TypeError) as exc:
             issues = [_item(asdict(exception_issue("SOURCE_PROCESSING", exc, stage)), source)]
     return {"doc_id": source.doc_id, "source_relpath": source.relative_path,
