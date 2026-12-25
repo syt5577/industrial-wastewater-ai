@@ -1,7 +1,8 @@
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
-from main import initial_rag, get_rag_answer
+from main import initial_rag, get_rag_answer, make_chat_model
+from src.retrieval_config import load_retrieval_settings
 from contextlib import asynccontextmanager
 import pandas as pd
 from src.tools import create_pricing_tool
@@ -21,6 +22,7 @@ import base64
 from fastapi import UploadFile, File, HTTPException
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
+from openai import OpenAIError
 from src.generate_tanker_contract import generate_contract,REQUIRE
 from src.contract_flow import check_contract_ready
 from src.buesiness_router import route_business
@@ -31,7 +33,13 @@ PRICE_HISTORY_PATH = (Path(__file__).parent/'data'/'construct'/'price_history.xl
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     load_dotenv()
-    app.state.rag_resources = initial_rag()
+    app.state.rag_unavailable = None
+    try:
+        app.state.rag_resources = initial_rag()
+    except (IngestionUnavailableError, OpenAIError) as exc:
+        app.state.rag_unavailable = (str(exc) if isinstance(exc, IngestionUnavailableError)
+                                     else "无法初始化 RAG 向量索引，请检查 Embedding 服务。")
+        app.state.rag_resources = None, None, None, make_chat_model(load_retrieval_settings())
     limits = {
         "COD_mg_L": 600,
         "CODS_mg_L": 300,
@@ -80,22 +88,26 @@ class AgentRequest(BaseModel):
     payload: dict
 class QuestionRequest(BaseModel):
     question: str
+    debug: bool = False
 
+
+
+def _ask_rag(question, *, debug=False):
+    if reason := getattr(app.state, "rag_unavailable", None):
+        raise IngestionUnavailableError(reason)
+    bm25, vectorstore, documents, llm = app.state.rag_resources
+    return get_rag_answer(question, bm25, vectorstore, documents, llm, details=True, debug=debug)
 
 
 @app.post("/ask")
 def ask(request: QuestionRequest):
-    bm25, vectorstore, documnts,llm=app.state.rag_resources
-    query = request.question
-    return{
-        'question':query,
-        'answer':get_rag_answer(query,bm25,vectorstore,documnts,llm)
-    }
-def rag_handler(playload:dict)->dict:
-    bm25, vectorstore, documnts, llm = app.state.rag_resources
-    question = playload['question']
-    answer = get_rag_answer(question,bm25,vectorstore,documnts,llm)
-    return {'answer':answer}
+    return {"question": request.question, **_ask_rag(request.question, debug=request.debug)}
+
+
+def rag_handler(payload: dict) -> dict:
+    return _ask_rag(payload["question"], debug=payload.get("debug") is True)
+
+
 def pricing_handler(playload:dict)->dict:
     pricing_tool = app.state.pricing_tool
     _,_,_, llm = app.state.rag_resources

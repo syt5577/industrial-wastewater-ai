@@ -7,6 +7,7 @@ import main
 from src import rag
 from src.ingest.publish import publish_snapshot
 from src.loader import IngestionUnavailableError, load_ingestion_snapshot
+from src.retrieval_config import RetrievalSettings
 
 
 class LocalEmbeddings(Embeddings):
@@ -70,7 +71,9 @@ def test_canonical_faiss_cache_reuses_verified_child_rows(tmp_path, monkeypatch)
     monkeypatch.setattr(main, "OpenAIEmbeddings", lambda **options: embeddings)
 
     _, _, documents = main.load_retrieval_resources()
-    _, cached, _ = main.load_retrieval_resources()
+    _, cached, _ = main.load_retrieval_resources(settings=RetrievalSettings(
+        bm25_weight=2, rerank_top_n=2, metadata_enrichment_enabled=False,
+    ))
     assert embeddings.build_calls == 1
     assert [doc.metadata["chunk_id"] for doc in documents] == ["F002_C015", "F002_C016"]
     match = cached.similarity_search("水质", k=1)[0]
@@ -82,6 +85,8 @@ def test_canonical_faiss_cache_reuses_verified_child_rows(tmp_path, monkeypatch)
     _, rebuilt, _ = main.load_retrieval_resources()
     assert embeddings.build_calls == 2
     assert rebuilt.similarity_search("水质", k=1)[0].metadata["chunk_id"] == "F002_C016"
+    main.load_retrieval_resources(settings=RetrievalSettings(embedding_model="mock/other-model"))
+    assert embeddings.build_calls == 3
 
 
 def test_snapshot_rejects_tampered_rows(tmp_path):
@@ -115,7 +120,8 @@ def test_rag_rechecks_serving_block_after_query_rewrite(tmp_path, monkeypatch):
     monkeypatch.setattr(rag, "rewrite_query", rewrite_and_block)
     monkeypatch.setattr(rag, "faiss_search", fail_if_called)
     with pytest.raises(IngestionUnavailableError, match="暂停服务"):
-        rag.rag_answer(None, "污水接收标准", None, None, documents)
+        rag.rag_answer(None, "污水接收标准", None, None, documents,
+                       settings=RetrievalSettings(query_rewrite_enabled=True))
 
 
 def test_runtime_parent_context_is_opt_in_and_keeps_child_citations(tmp_path, monkeypatch):

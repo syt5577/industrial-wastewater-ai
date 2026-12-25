@@ -1,0 +1,21 @@
+[retrieval]
+# 两路召回深度和融合深度分别配置。rrf_k 是排序平滑常数。
+bm25_top_k = 50
+faiss_top_k = 50
+rrf_k = 60
+bm25_weight = 1.0
+faiss_weight = 1.0
+fusion_top_k = 50
+
+# 元数据仅拼接到重排输入。查询改写默认关闭。
+rerank_enabled = true
+rerank_top_n = 5
+metadata_enrichment_enabled = true
+query_rewrite_enabled = false
+rerank_model = "BAAI/bge-reranker-v2-m3"
+rerank_timeout = 30
+rerank_max_retries = 2
+rerank_failure_policy = "fallback" # error 会让服务返回失败
+
+embedding_model = "BAAI/bge-m3"
+chat_model = "deepseek-ai/DeepSeek-V4.1-Flash"

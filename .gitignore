@@ -33,3 +33,8 @@ vector_store/
 
 # Multimodal ingestion working data and machine-local configuration
 config/ingestion.*.local.toml
+
+# Local RAG configuration, evaluation reports and native index cache
+config/retrieval.local.toml
+data/retrieval_eval/
+data/retrieval_indexes/

@@ -118,9 +118,16 @@ def load_or_build_snapshot_index(documents, embeddings, embedding_options: dict,
     from langchain_community.vectorstores import FAISS
     from src.retrieval import build_faiss
 
+    ids = [doc.metadata["chunk_id"] for doc in documents]
+    if len(set(ids)) != len(ids):
+        raise ValueError("向量索引的文档映射含有重复 chunk_id。")
+    child_sha = getattr(documents, "child_sha256", None)
+    if child_sha is None:
+        child_sha = generate_metadata_hash([(doc.metadata["chunk_id"], doc.page_content) for doc in documents])
+    check_current = getattr(documents, "assert_current", lambda: None)
     fingerprint_payload = {
         "schema_version": SNAPSHOT_INDEX_SCHEMA,
-        "child_sha256": documents.child_sha256,
+        "child_sha256": child_sha,
         "embedding": embedding_options,
         "distance_strategy": "EUCLIDEAN_DISTANCE",
         "normalize_l2": False,
@@ -131,12 +138,17 @@ def load_or_build_snapshot_index(documents, embeddings, embedding_options: dict,
     if directory.is_symlink():
         raise ValueError("FAISS 缓存目录禁止使用符号链接。")
 
-    documents.assert_current()
+    check_current()
     index = _read_snapshot_index(directory, fingerprint, len(documents))
     if index is None:
         directory.mkdir(parents=True, exist_ok=True)
-        index = build_faiss(documents, embeddings).index
-        documents.assert_current()
+        built = build_faiss(documents, embeddings)
+        index = built.index
+        if index.ntotal != len(ids) or [
+            built.docstore.search(built.index_to_docstore_id[i]).metadata["chunk_id"] for i in range(len(ids))
+        ] != ids:
+            raise ValueError("FAISS 向量数或文档映射与语料不一致。")
+        check_current()
         _save_snapshot_index(directory, fingerprint, index)
 
     docs_by_id = {doc.metadata["chunk_id"]: doc for doc in documents}
@@ -144,7 +156,7 @@ def load_or_build_snapshot_index(documents, embeddings, embedding_options: dict,
         embeddings,
         index,
         InMemoryDocstore(docs_by_id),
-        dict(enumerate(docs_by_id)),
+        dict(enumerate(ids)),
     )
 
 

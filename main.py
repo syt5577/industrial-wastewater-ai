@@ -2,17 +2,12 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from langchain_community.vectorstores import FAISS
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
-from src.indexing import (
-    collect_file_metadata,
-    generate_metadata_hash,
-    is_index_valid,
-    load_or_build_snapshot_index,
-    save_manifest,
-)
-from src.loader import assert_external_api_allowed, load_documents, load_ingestion_snapshot
+from src.indexing import load_or_build_snapshot_index
+from src.loader import (IngestionUnavailableError, assert_documents_external_allowed, assert_external_api_allowed,
+                        load_documents, load_ingestion_snapshot)
+from src.retrieval_config import load_retrieval_settings
 from src.rag import rag_answer
 from src.retrieval import build_bm25, build_faiss
 
@@ -26,54 +21,52 @@ EMBEDDING_OPTIONS = {
 }
 
 
-def _load_legacy_index(documents, embeddings):
-    index_path = DATA_DIR / "faiss_index"
-    current_hash = generate_metadata_hash(collect_file_metadata(DATA_DIR / "processed"))
-    if is_index_valid(index_path, current_hash):
-        print("索引及hash有效，加载FAISS向量存储。")
-        return FAISS.load_local(str(index_path), embeddings, allow_dangerous_deserialization=True)
-    print("索引或hash无效，重新构建FAISS向量存储。")
-    vectorstore = build_faiss(documents, embeddings)
-    vectorstore.save_local(str(index_path))
-    save_manifest(index_path, current_hash)
-    return vectorstore
+def make_chat_model(settings):
+    return ChatOpenAI(model=settings.chat_model, base_url=SILICONFLOW_BASE_URL,
+                      api_key=os.getenv("SILICONFLOW_API_KEY"), temperature=0)
 
 
-def load_retrieval_resources(*, cache_legacy_index=True):
+def load_retrieval_resources(*, cache_legacy_index=True, snapshot=None, with_vectors=True, settings=None):
     load_dotenv()
+    settings = settings or load_retrieval_settings()
     ingest_root = os.getenv("RAG_INGEST_ROOT")
-    if ingest_root:
+    if snapshot is not None and not ingest_root:
+        raise IngestionUnavailableError("显式选择实验快照时必须设置 RAG_INGEST_ROOT。")
+    if with_vectors:
         assert_external_api_allowed()
-        documents = load_ingestion_snapshot(Path(ingest_root))
-        embeddings = OpenAIEmbeddings(api_key=os.getenv("SILICONFLOW_API_KEY"), **EMBEDDING_OPTIONS)
-        cache_root = Path(os.getenv("RAG_INDEX_ROOT") or documents.root / "indexes")
-        vectorstore = load_or_build_snapshot_index(documents, embeddings, EMBEDDING_OPTIONS, cache_root)
-        documents.assert_current()
+    if ingest_root:
+        documents = load_ingestion_snapshot(Path(ingest_root), snapshot=snapshot, external=with_vectors)
+        default_cache = documents.root / "indexes"
     else:
         documents = load_documents(DATA_DIR / "processed")
-        embeddings = OpenAIEmbeddings(api_key=os.getenv("SILICONFLOW_API_KEY"), **EMBEDDING_OPTIONS)
-        if cache_legacy_index:
-            vectorstore = _load_legacy_index(documents, embeddings)
+        default_cache = DATA_DIR / "retrieval_indexes"
+    if not documents:
+        raise IngestionUnavailableError("找不到可检索的子块。")
+
+    vectorstore = None
+    if with_vectors:
+        assert_documents_external_allowed(documents)
+        options = {**EMBEDDING_OPTIONS, "model": settings.embedding_model}
+        embeddings = OpenAIEmbeddings(api_key=os.getenv("SILICONFLOW_API_KEY"), **options)
+        cache_root = Path(os.getenv("RAG_INDEX_ROOT") or default_cache)
+        if ingest_root or cache_legacy_index:
+            vectorstore = load_or_build_snapshot_index(documents, embeddings, options, cache_root)
         else:
             vectorstore = build_faiss(documents, embeddings)
-
     return build_bm25(documents), vectorstore, documents
 
 
 def initial_rag():
-    bm25, vectorstore, documents = load_retrieval_resources()
-    llm = ChatOpenAI(
-        model="deepseek-ai/DeepSeek-V4.1-Flash",
-        base_url=SILICONFLOW_BASE_URL,
-        api_key=os.getenv("SILICONFLOW_API_KEY"),
-        temperature=0,
-    )
-    return bm25, vectorstore, documents, llm
+    load_dotenv()
+    settings = load_retrieval_settings()
+    bm25, vectorstore, documents = load_retrieval_resources(settings=settings)
+    return bm25, vectorstore, documents, make_chat_model(settings)
 
 
-def get_rag_answer(query,bm25,vectore,documnts,llm):
-    response = rag_answer(llm,query,vectore,bm25,documnts)
-    return response
+def get_rag_answer(query, bm25, vectore, documnts, llm, *, details=False, debug=False):
+    return rag_answer(llm, query, vectore, bm25, documnts, details=details, debug=debug)
+
+
 if __name__ == "__main__":
     bm25, vectorstore, documnts, llm = initial_rag()
 

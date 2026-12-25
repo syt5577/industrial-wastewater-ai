@@ -7,7 +7,7 @@ from pathlib import Path
 from langchain_core.documents import Document
 
 from src.ingest.validate import image_is_reviewed
-from src.ingest.publish import DATA_FILES, DIGEST_RE, SCHEMA_VERSION, read_pointer
+from src.ingest.publish import DATA_FILES, DIGEST_RE, SCHEMA_VERSION, canonical_json, digest, read_json, read_pointer
 
 
 def load_documents(processed_dir):
@@ -44,16 +44,23 @@ def assert_external_api_allowed() -> None:
         )
 
 
+def assert_documents_external_allowed(documents) -> None:
+    assert_external_api_allowed()
+    if any(doc.metadata.get("external_api_approved") is not True
+           or doc.metadata.get("approval_status") != "approved" for doc in documents):
+        raise IngestionUnavailableError("语料含未经外部模型调用授权的文档。")
+
+
 def assert_ingestion_serving_allowed(root: Path) -> None:
     marker = root / "SERVING_BLOCKED"
     if marker.exists() or marker.is_symlink():
         raise IngestionUnavailableError("入库语料已暂停服务，待重新发布。")
 
 
-def _current_snapshot(root: Path) -> str:
+def _current_snapshot(root: Path, *, experimental=False) -> str:
     assert_ingestion_serving_allowed(root)
     try:
-        snapshot_id = read_pointer(root)
+        snapshot_id = read_pointer(root, experimental=experimental)
     except (OSError, ValueError) as error:
         raise IngestionUnavailableError("无法读取有效的入库语料 CURRENT。") from error
     if snapshot_id is None:
@@ -64,12 +71,15 @@ def _current_snapshot(root: Path) -> str:
 class SnapshotDocuments(list):
     """Ordered child chunks and the pinned release that owns them."""
 
-    def __init__(self, documents, root: Path, snapshot_id: str, child_sha256: str, parent_contents):
+    def __init__(self, documents, root: Path, snapshot_id: str, child_sha256: str, parent_contents,
+                 *, selection="current", external=True):
         super().__init__(documents)
         self.root = root
         self.snapshot_id = snapshot_id
         self.child_sha256 = child_sha256
         self.parent_contents = parent_contents
+        self.selection = selection
+        self.external = external
         effective_expiries = (
             date.fromisoformat(value)
             for document in self
@@ -81,10 +91,40 @@ class SnapshotDocuments(list):
             raise IngestionUnavailableError("入库语料的 expiry_date 格式无效。") from error
 
     def assert_current(self) -> None:
-        if _current_snapshot(self.root) != self.snapshot_id:
+        assert_ingestion_serving_allowed(self.root)
+        if self.selection in {"current", "partial"} and (
+            _current_snapshot(self.root, experimental=self.selection == "partial") != self.snapshot_id
+        ):
             raise IngestionUnavailableError("入库语料已切换，请重新加载 RAG 资源。")
+        if self.selection != "current" and self.external:
+            self._assert_experimental_approval()
         if self.expiry_date and date.today() > self.expiry_date:
             raise IngestionUnavailableError("入库语料中有文档已过有效期，请重新发布。")
+
+
+    def _assert_experimental_approval(self):
+        # An old snapshot cannot grant itself present-day permission.
+        try:
+            path = self.root / "registry.json"
+            if path.is_symlink():
+                raise ValueError
+            rows = read_json(path)
+            registry = {row["doc_id"]: row for row in rows}
+            if len(registry) != len(rows):
+                raise ValueError
+            for identity, file_hash in {(doc.metadata["doc_id"], doc.metadata["file_hash"]) for doc in self}:
+                row = registry[identity]
+                metadata = row["metadata"]
+                if (row.get("approval_status") != "approved" or row["file_hash"] != file_hash
+                        or metadata.get("external_api_approved") is not True):
+                    raise ValueError
+                effective = metadata.get("effective_date")
+                expiry = metadata.get("expiry_date")
+                today = date.today()
+                if (effective and date.fromisoformat(effective) > today) or (expiry and date.fromisoformat(expiry) < today):
+                    raise ValueError
+        except (OSError, ValueError, TypeError, KeyError):
+            raise IngestionUnavailableError("实验快照的文档缺少当前版本的外部调用授权。") from None
 
 
 def _read_snapshot_records(directory: Path, name: str, descriptor):
@@ -137,9 +177,19 @@ def _chunk_fields(record, name: str):
     return text, metadata, parent_id
 
 
-def load_ingestion_snapshot(root: Path) -> SnapshotDocuments:
+def load_ingestion_snapshot(root: Path, *, snapshot=None, external=True) -> SnapshotDocuments:
     root = root.expanduser().resolve()
-    snapshot_id = _current_snapshot(root)
+    selection = "current"
+    if snapshot == "CURRENT_PARTIAL":
+        selection = "partial"
+        snapshot_id = _current_snapshot(root, experimental=True)
+    elif snapshot is None:
+        snapshot_id = _current_snapshot(root)
+    elif DIGEST_RE.fullmatch(snapshot):
+        assert_ingestion_serving_allowed(root)
+        selection, snapshot_id = "pinned", snapshot
+    else:
+        raise IngestionUnavailableError("实验快照请输入 CURRENT_PARTIAL 或完整快照 ID。")
     directory = root / "snapshots" / snapshot_id
     manifest_path = directory / "manifest.json"
     if directory.resolve() != directory or manifest_path.is_symlink():
@@ -157,7 +207,20 @@ def load_ingestion_snapshot(root: Path) -> SnapshotDocuments:
     ):
         raise IngestionUnavailableError("入库快照清单与当前快照不匹配。")
 
+    publication = manifest.get("publication")
+    if (selection == "current" and publication is not None) or (selection == "partial" and publication is None):
+        raise IngestionUnavailableError("快照发布通道与所选指针不匹配。")
+    if publication is not None and (not isinstance(publication, dict)
+                                    or publication.get("channel") != "experimental"
+                                    or publication.get("publication_status") not in {"partial", "complete"}
+                                    or manifest.get("publication_status") != publication["publication_status"]):
+        raise IngestionUnavailableError("实验快照的发布清单无效。")
     files = manifest["files"]
+    identity = {"schema_version": SCHEMA_VERSION, "files": files}
+    if publication is not None:
+        identity["publication"] = publication
+    if digest(canonical_json(identity)) != snapshot_id:
+        raise IngestionUnavailableError("入库快照清单与快照 ID 不匹配。")
     documents_name, parents_name, children_name = DATA_FILES
     sources = {}
     for record in _read_snapshot_records(directory, documents_name, files[documents_name]):
@@ -167,7 +230,9 @@ def load_ingestion_snapshot(root: Path) -> SnapshotDocuments:
         doc_id = metadata.get("doc_id")
         if not isinstance(doc_id, str) or not doc_id.strip() or doc_id in sources:
             raise IngestionUnavailableError("入库文档含缺失或重复的 doc_id。")
-        if metadata.get("approval_status") != "approved" or metadata.get("external_api_approved") is not True:
+        if metadata.get("approval_status") != "approved" or (
+            external and metadata.get("external_api_approved") is not True
+        ):
             raise IngestionUnavailableError("入库语料含未经外部模型调用授权的文档。")
         sources[doc_id] = metadata
 
@@ -202,7 +267,9 @@ def load_ingestion_snapshot(root: Path) -> SnapshotDocuments:
         source = sources[doc_id]
         if any(metadata.get(key) != source.get(key) for key in ("revision_id", "file_hash", "expiry_date")):
             raise IngestionUnavailableError("入库语料有子块与文档版本或有效期不匹配。")
-        if metadata.get("external_api_approved") is not True:
+        if metadata.get("approval_status") != "approved" or (
+            metadata.get("external_api_approved") != source.get("external_api_approved")
+        ):
             raise IngestionUnavailableError("入库语料含未经外部模型调用授权的文档。")
         chunk_ids.add(chunk_id)
         children.append(Document(id=chunk_id, page_content=text, metadata=metadata))
@@ -210,7 +277,8 @@ def load_ingestion_snapshot(root: Path) -> SnapshotDocuments:
     if not children:
         raise IngestionUnavailableError("入库快照没有可索引的子块。")
     documents = SnapshotDocuments(
-        children, root, snapshot_id, files[children_name]["sha256"], parent_contents
+        children, root, snapshot_id, files[children_name]["sha256"], parent_contents,
+        selection=selection, external=external
     )
     documents.assert_current()
     return documents

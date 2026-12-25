@@ -1,31 +1,24 @@
-def rrf_fusion(bm25_results, faiss_results, k=60,top_k = None,bm25_weight=0.5, faiss_weight=1.0):
-    rrf_scores = {}
-    documents = {}
-    for rank,item in enumerate(bm25_results,start=1):
-        chunk_id = item["document"].metadata["chunk_id"]
-        rrf_scores[chunk_id] = rrf_scores.get(chunk_id,0) + bm25_weight/(rank+k)
-        documents[chunk_id] = item["document"]
-    for rank,item in enumerate(faiss_results,start=1):
-        chunk_id = item["document"].metadata["chunk_id"]
-        rrf_scores[chunk_id] = rrf_scores.get(chunk_id,0) + faiss_weight/(rank+k)
-        documents[chunk_id] = item["document"]
-    sorted_rrf_scores = sorted(rrf_scores,
-                        key= lambda chunk_id: rrf_scores[chunk_id],
-                        reverse=True)[:top_k]
-    return [
-         {"document":documents[chunk_id],
-         "score":rrf_scores[chunk_id]}
-         for chunk_id in sorted_rrf_scores
-      ]
+"""Reciprocal rank fusion. Raw scores remain specific to each retriever."""
 
 
+def rrf_fusion(bm25_results, faiss_results, k=60, top_k=None, bm25_weight=1.0, faiss_weight=1.0):
+    fused = {}
+    for channel, results, weight in (
+        ("bm25", bm25_results, bm25_weight), ("faiss", faiss_results, faiss_weight),
+    ):
+        if not weight:
+            continue
+        seen = set()
+        for rank, item in enumerate(results, 1):
+            chunk_id = item["document"].metadata["chunk_id"]
+            if chunk_id in seen:
+                continue
+            seen.add(chunk_id)
+            result = fused.setdefault(chunk_id, {"document": item["document"], "score": 0.0})
+            result["score"] += weight / (rank + k)
+            result[f"{channel}_rank"] = rank
+            result[f"{channel}_score"] = item["score"]
 
-
-
-
-
-
-
-
-
-
+    ordered = sorted(fused.values(), key=lambda item: item["score"], reverse=True)[:top_k]
+    return [{**result, "rrf_score": result["score"], "rrf_rank": rank}
+            for rank, result in enumerate(ordered, 1)]

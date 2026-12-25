@@ -46,7 +46,10 @@ def faiss_search(query, vectorstore, k=5):
     # 2. 将返回的 Document 和 score 统一整理成字典
     # 3. 返回结果列表
     faiss_results = []
-    results = vectorstore.similarity_search_with_score(query, k=k)
+    count = getattr(getattr(vectorstore, "index", None), "ntotal", k)
+    if not count:
+        return []
+    results = vectorstore.similarity_search_with_score(query, k=min(k, count))
     for doc,score in results:
         faiss_results.append({
             "document":doc,

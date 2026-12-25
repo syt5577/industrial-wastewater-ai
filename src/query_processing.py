@@ -1,8 +1,3 @@
-from  dotenv import load_dotenv
-import os
-from langchain_openai import ChatOpenAI
-load_dotenv()
-api_key = os.getenv('SILICONFLOW_API_KEY')
 def rewrite_query(query, llm):
     prompt = (
     f"请将用户问题改写为更适合企业知识库检索的查询。\n"
